@@ -53,6 +53,7 @@ object GeminiLiveProtocol {
 
     sealed class ValidatedAction {
         data class Tap(val x: Int, val y: Int, val generation: Long?) : ValidatedAction()
+        data class TapElement(val index: Int, val generation: Long?) : ValidatedAction()
         data class LongPress(val x: Int, val y: Int, val durationMs: Long, val generation: Long?) : ValidatedAction()
         data class Swipe(
             val fromX: Int,
@@ -64,8 +65,16 @@ object GeminiLiveProtocol {
         ) : ValidatedAction()
 
         data class Scroll(val direction: String, val distanceRatio: Double, val generation: Long?) : ValidatedAction()
-        data class TypeText(val text: String, val generation: Long?) : ValidatedAction()
+        data class TypeText(
+            val text: String,
+            val submit: Boolean,
+            val elementIndex: Int?,
+            val generation: Long?,
+        ) : ValidatedAction()
         data class PressKey(val key: String, val generation: Long?) : ValidatedAction()
+        data class OpenApp(val appName: String) : ValidatedAction()
+        data class GoogleSearch(val query: String) : ValidatedAction()
+        data object GetScreenElements : ValidatedAction()
         data class DrawAnnotation(
             val kind: String,
             val x: Int,
@@ -91,13 +100,15 @@ object GeminiLiveProtocol {
     fun buildDefaultSystemInstruction(customPrompt: String = "", languageHint: String = ""): String {
         val base = buildString {
             append(
-                "You are Mouse, a helpful Android voice & screen assistant. " +
-                    "You receive live screenshots of the user's Android screen and hear the user's microphone audio. " +
-                    "All touch coordinates use a normalized 0..1000 grid where (0,0) is top-left and (1000,1000) is bottom-right. " +
-                    "Call device tools (tap, long_press, swipe, scroll, type_text, press_key, draw_annotation, clear_annotations, end_session) " +
-                    "immediately when the user asks for an action—do not stall or ask redundant confirmations before acting. " +
-                    "The user always retains physical control: if the user touches the screen or switches apps, stop acting on old screen frames and wait for the latest frame. " +
-                    "Keep spoken replies ultra-concise and fast.",
+                "You are Mouse, an accurate Android voice & screen assistant. " +
+                    "You receive live screenshots and can inspect exact interactive UI elements with get_screen_elements. " +
+                    "All coordinates use a normalized 0..1000 grid where (0,0) is top-left and (1000,1000) is bottom-right. " +
+                    "Accuracy rules: " +
+                    "1) To open an app, call open_app(name) directly instead of guessing app icons. " +
+                    "2) To search Google, call google_search(query) directly, OR if already inside a search bar call type_text(text, submit=true, element_index=...). " +
+                    "3) Before tapping a specific file, setting, or button, call get_screen_elements first if unsure and tap_element(index) using the exact element number so you never hit the wrong item. " +
+                    "4) The user always retains physical control: if the user touches the screen or switches apps, stop acting on stale frames. " +
+                    "Keep spoken replies concise and confirm what you actually see on screen.",
             )
             if (languageHint.isNotBlank() && !languageHint.startsWith("Auto", ignoreCase = true)) {
                 append(" Preferred response language: ").append(languageHint.trim()).append('.')
@@ -115,7 +126,7 @@ object GeminiLiveProtocol {
         val generationConfig = JSONObject().apply {
             put("responseModalities", JSONArray().put("AUDIO"))
             if (options.modelId.contains("2.5", ignoreCase = true)) {
-                put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                put("thinkingConfig", JSONObject().put("thinkingBudget", 256))
             }
             put(
                 "speechConfig",
@@ -168,8 +179,48 @@ object GeminiLiveProtocol {
 
         declarations.put(
             functionDecl(
+                name = "get_screen_elements",
+                description = "Read the exact list of visible interactive UI elements (#index, role, label, normalized coordinates) on the current screen. Call this before tapping a specific file or button.",
+                properties = JSONObject(),
+                required = emptyList(),
+            ),
+        )
+
+        declarations.put(
+            functionDecl(
+                name = "tap_element",
+                description = "Tap the exact center of UI element #index returned by get_screen_elements or ui_elements.",
+                properties = JSONObject()
+                    .put("index", intProp("Element #index to tap (1-based)"))
+                    .put("generation", intProp("Optional frame generation counter")),
+                required = listOf("index"),
+            ),
+        )
+
+        declarations.put(
+            functionDecl(
+                name = "open_app",
+                description = "Launch an installed Android app directly by name (e.g., Chrome, Files, Settings, YouTube, WhatsApp).",
+                properties = JSONObject()
+                    .put("name", stringProp("App name to open")),
+                required = listOf("name"),
+            ),
+        )
+
+        declarations.put(
+            functionDecl(
+                name = "google_search",
+                description = "Perform a Google web search directly for the given query.",
+                properties = JSONObject()
+                    .put("query", stringProp("Search query text")),
+                required = listOf("query"),
+            ),
+        )
+
+        declarations.put(
+            functionDecl(
                 name = "tap",
-                description = "Tap at normalized screen coordinates (0..1000). Use generation from latest frame metadata when available.",
+                description = "Tap at normalized screen coordinates (0..1000). Prefer tap_element when an element index is available.",
                 properties = JSONObject()
                     .put("x", intProp("Horizontal coordinate in 0..1000"))
                     .put("y", intProp("Vertical coordinate in 0..1000"))
@@ -220,9 +271,11 @@ object GeminiLiveProtocol {
         declarations.put(
             functionDecl(
                 name = "type_text",
-                description = "Type text into the currently focused editable input field (never used on password fields).",
+                description = "Type text into an editable field (never used on password fields). Optionally pass element_index to focus a field first, and submit=true to press Search/Enter after typing.",
                 properties = JSONObject()
-                    .put("text", stringProp("Text to type into the focused field"))
+                    .put("text", stringProp("Text to type"))
+                    .put("submit", JSONObject().put("type", "BOOLEAN").put("description", "Set true to submit/search after typing"))
+                    .put("element_index", intProp("Optional #index of the input element to tap/focus before typing"))
                     .put("generation", intProp("Optional frame generation counter")),
                 required = listOf("text"),
             ),
@@ -330,6 +383,7 @@ object GeminiLiveProtocol {
         screenWidth: Int,
         screenHeight: Int,
         focusedApp: String?,
+        uiElementsSummary: String? = null,
     ): JSONObject {
         val responseBody = JSONObject()
             .put("success", success)
@@ -338,6 +392,9 @@ object GeminiLiveProtocol {
             .put("screen_width", screenWidth)
             .put("screen_height", screenHeight)
             .put("focused_app", focusedApp ?: "unknown")
+        if (!uiElementsSummary.isNullOrBlank()) {
+            responseBody.put("ui_elements", uiElementsSummary)
+        }
 
         val functionResponse = JSONObject()
             .put("id", callId)
@@ -428,6 +485,32 @@ object GeminiLiveProtocol {
         }
 
         return when (call.name) {
+            "get_screen_elements" -> Result.success(ValidatedAction.GetScreenElements)
+
+            "tap_element" -> {
+                val index = args.optInt("index", -1)
+                if (index <= 0) {
+                    return Result.failure(IllegalArgumentException("Element index must be >= 1"))
+                }
+                Result.success(ValidatedAction.TapElement(index, generation))
+            }
+
+            "open_app" -> {
+                val appName = args.optString("name").trim()
+                if (appName.isEmpty() || appName.length > 120) {
+                    return Result.failure(IllegalArgumentException("App name must be 1..120 chars"))
+                }
+                Result.success(ValidatedAction.OpenApp(appName))
+            }
+
+            "google_search" -> {
+                val query = args.optString("query").trim()
+                if (query.isEmpty() || query.length > 500) {
+                    return Result.failure(IllegalArgumentException("Search query must be 1..500 chars"))
+                }
+                Result.success(ValidatedAction.GoogleSearch(query))
+            }
+
             "tap" -> {
                 val x = readCoord(args, "x") ?: return Result.failure(IllegalArgumentException("Missing or out-of-bounds x"))
                 val y = readCoord(args, "y") ?: return Result.failure(IllegalArgumentException("Missing or out-of-bounds y"))
@@ -466,7 +549,13 @@ object GeminiLiveProtocol {
                 if (text.isEmpty() || text.length > 8192) {
                     return Result.failure(IllegalArgumentException("Text must be 1..8192 chars"))
                 }
-                Result.success(ValidatedAction.TypeText(text, generation))
+                val submit = args.optBoolean("submit", false)
+                val elementIndex = if (args.has("element_index") && !args.isNull("element_index")) {
+                    args.optInt("element_index", -1).takeIf { it > 0 }
+                } else {
+                    null
+                }
+                Result.success(ValidatedAction.TypeText(text, submit, elementIndex, generation))
             }
 
             "press_key" -> {

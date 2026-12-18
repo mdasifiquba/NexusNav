@@ -164,6 +164,7 @@ class GeminiLiveClient(
         screenWidth: Int,
         screenHeight: Int,
         focusedApp: String?,
+        uiElementsSummary: String? = null,
     ): Boolean {
         if (closed.get()) return false
         val payload = GeminiLiveProtocol.buildToolResponse(
@@ -175,6 +176,7 @@ class GeminiLiveClient(
             screenWidth = screenWidth,
             screenHeight = screenHeight,
             focusedApp = focusedApp,
+            uiElementsSummary = uiElementsSummary,
         ).toString()
         return webSocket?.send(payload) == true
     }

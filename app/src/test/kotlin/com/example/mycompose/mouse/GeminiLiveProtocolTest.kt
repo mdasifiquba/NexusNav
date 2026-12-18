@@ -23,7 +23,7 @@ class GeminiLiveProtocolTest {
 
         val genConfig = setup.getJSONObject("generationConfig")
         assertEquals("AUDIO", genConfig.getJSONArray("responseModalities").getString(0))
-        assertEquals(0, genConfig.getJSONObject("thinkingConfig").getInt("thinkingBudget"))
+        assertEquals(256, genConfig.getJSONObject("thinkingConfig").getInt("thinkingBudget"))
         assertTrue(setup.has("inputAudioTranscription"))
         assertTrue(setup.has("outputAudioTranscription"))
         val vad = setup.getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection")
@@ -39,7 +39,25 @@ class GeminiLiveProtocolTest {
 
         val decls = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
         val names = (0 until decls.length()).map { decls.getJSONObject(it).getString("name") }.toSet()
-        assertTrue(names.containsAll(listOf("tap", "long_press", "swipe", "scroll", "type_text", "press_key", "draw_annotation", "clear_annotations", "end_session")))
+        assertTrue(
+            names.containsAll(
+                listOf(
+                    "get_screen_elements",
+                    "tap_element",
+                    "open_app",
+                    "google_search",
+                    "tap",
+                    "long_press",
+                    "swipe",
+                    "scroll",
+                    "type_text",
+                    "press_key",
+                    "draw_annotation",
+                    "clear_annotations",
+                    "end_session",
+                ),
+            ),
+        )
     }
 
     @Test
@@ -63,6 +81,7 @@ class GeminiLiveProtocolTest {
             screenWidth = 1080,
             screenHeight = 2400,
             focusedApp = "com.android.settings",
+            uiElementsSummary = "#1 btn \"Search\" @(500,120)",
         )
         val fnResp = toolResp.getJSONObject("toolResponse")
             .getJSONArray("functionResponses")
@@ -74,6 +93,7 @@ class GeminiLiveProtocolTest {
         assertEquals(7L, body.getLong("generation"))
         assertEquals(1080, body.getInt("screen_width"))
         assertEquals(2400, body.getInt("screen_height"))
+        assertEquals("#1 btn \"Search\" @(500,120)", body.getString("ui_elements"))
     }
 
     @Test
@@ -161,5 +181,45 @@ class GeminiLiveProtocolTest {
             args = JSONObject(),
         )
         assertTrue(GeminiLiveProtocol.parseAndValidateToolCall(unknownTool).isFailure)
+
+        val validOpenApp = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok1",
+            name = "open_app",
+            args = JSONObject().put("name", "Files"),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.OpenApp("Files"),
+            GeminiLiveProtocol.parseAndValidateToolCall(validOpenApp).getOrThrow(),
+        )
+
+        val validSearch = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok2",
+            name = "google_search",
+            args = JSONObject().put("query", "weather today"),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.GoogleSearch("weather today"),
+            GeminiLiveProtocol.parseAndValidateToolCall(validSearch).getOrThrow(),
+        )
+
+        val validTapEl = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok3",
+            name = "tap_element",
+            args = JSONObject().put("index", 4).put("generation", 2),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.TapElement(4, 2L),
+            GeminiLiveProtocol.parseAndValidateToolCall(validTapEl).getOrThrow(),
+        )
+
+        val validType = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok4",
+            name = "type_text",
+            args = JSONObject().put("text", "mouse").put("submit", true).put("element_index", 3),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.TypeText("mouse", true, 3, null),
+            GeminiLiveProtocol.parseAndValidateToolCall(validType).getOrThrow(),
+        )
     }
 }

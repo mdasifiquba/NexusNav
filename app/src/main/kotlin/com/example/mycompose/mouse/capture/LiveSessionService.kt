@@ -24,6 +24,7 @@ import com.example.mycompose.mouse.accessibility.ControlAccessibilityService
 import com.example.mycompose.mouse.accessibility.GestureExecutor
 import com.example.mycompose.mouse.accessibility.OverlayManager
 import com.example.mycompose.mouse.accessibility.SafetyGuard
+import com.example.mycompose.mouse.accessibility.UiTreeExtractor
 import com.example.mycompose.mouse.auth.ApiKeyStore
 import com.example.mycompose.mouse.live.GeminiLiveClient
 import com.example.mycompose.mouse.live.GeminiLiveProtocol
@@ -49,6 +50,7 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
 
     private var accessibilityService: ControlAccessibilityService? = null
     private val safetyGuard = SafetyGuard()
+    private val uiTreeExtractor = UiTreeExtractor()
     private var overlayManager: OverlayManager? = null
     private var gestureExecutor: GestureExecutor? = null
     private var audioPlayer: AudioPlayer? = null
@@ -123,7 +125,7 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
 
             val overlays = OverlayManager(ax)
             overlayManager = overlays
-            gestureExecutor = GestureExecutor(ax, ax.windowTracker, safetyGuard, overlays)
+            gestureExecutor = GestureExecutor(ax, ax.windowTracker, safetyGuard, overlays, uiTreeExtractor)
             configureCommunicationAudio()
             audioPlayer = AudioPlayer(
                 onPlaybackStateChanged = { playing -> overlayManager?.onAiSpeaking(playing) },
@@ -375,6 +377,37 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
                 latch.countDown()
             }
 
+            if (result.success) {
+                screenCapturer?.requestImmediateFrame(delayMs = 180L)
+            }
+
+            val shouldIncludeElements = executor != null &&
+                action !is GeminiLiveProtocol.ValidatedAction.GetScreenElements &&
+                action !is GeminiLiveProtocol.ValidatedAction.DrawAnnotation &&
+                action !is GeminiLiveProtocol.ValidatedAction.ClearAnnotations
+
+            val uiSummary = if (shouldIncludeElements && result.success) {
+                if (action is GeminiLiveProtocol.ValidatedAction.OpenApp ||
+                    action is GeminiLiveProtocol.ValidatedAction.GoogleSearch ||
+                    action is GeminiLiveProtocol.ValidatedAction.Tap ||
+                    action is GeminiLiveProtocol.ValidatedAction.TapElement ||
+                    action is GeminiLiveProtocol.ValidatedAction.Scroll ||
+                    action is GeminiLiveProtocol.ValidatedAction.PressKey
+                ) {
+                    runCatching { Thread.sleep(220L) }
+                }
+                val snapLatch = java.util.concurrent.CountDownLatch(1)
+                var summary: String? = null
+                main.post {
+                    summary = executor?.captureUiSummary()
+                    snapLatch.countDown()
+                }
+                snapLatch.await(1, java.util.concurrent.TimeUnit.SECONDS)
+                summary
+            } else {
+                null
+            }
+
             liveClient?.sendToolResponse(
                 callId = call.id,
                 name = call.name,
@@ -384,10 +417,8 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
                 screenWidth = safetyGuard.screenWidth,
                 screenHeight = safetyGuard.screenHeight,
                 focusedApp = safetyGuard.focusedPackage,
+                uiElementsSummary = uiSummary,
             )
-            if (result.success) {
-                screenCapturer?.requestImmediateFrame(delayMs = 220L)
-            }
         }
     }
 
@@ -417,6 +448,9 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
         )
         if (targetChanged || resized) {
             overlayManager?.onTargetChanged(target != null)
+            if (target != null) {
+                uiTreeExtractor.capture(ax, safetyGuard.screenWidth, safetyGuard.screenHeight)
+            }
             screenCapturer?.requestImmediateFrame()
         }
     }

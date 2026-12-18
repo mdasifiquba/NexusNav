@@ -3,7 +3,10 @@ package com.example.mycompose.mouse.accessibility
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
+import android.app.SearchManager
+import android.content.Intent
 import android.graphics.Path
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -16,13 +19,14 @@ import com.example.mycompose.mouse.live.GeminiLiveProtocol
 
 /**
  * Executes validated Gemini Live tool calls sequentially while respecting [SafetyGuard]
- * so user touch or app changes immediately prevent stale actions.
+ * and using [UiTreeExtractor] for exact element targeting, direct app launching, and reliable search.
  */
 class GestureExecutor(
     private val service: AccessibilityService,
     private val tracker: WindowTracker,
     private val safetyGuard: SafetyGuard,
     private val overlayManager: OverlayManager,
+    private val uiTreeExtractor: UiTreeExtractor,
 ) {
     private val main = Handler(Looper.getMainLooper())
 
@@ -30,6 +34,11 @@ class GestureExecutor(
         val success: Boolean,
         val message: String,
     )
+
+    fun captureUiSummary(): String {
+        val snapshot = uiTreeExtractor.capture(service, safetyGuard.screenWidth, safetyGuard.screenHeight)
+        return snapshot.toCompactSummary()
+    }
 
     fun execute(
         action: GeminiLiveProtocol.ValidatedAction,
@@ -69,6 +78,52 @@ class GestureExecutor(
 
             is GeminiLiveProtocol.ValidatedAction.EndSession -> {
                 onComplete(ExecutionResult(true, action.reason))
+            }
+
+            is GeminiLiveProtocol.ValidatedAction.GetScreenElements -> {
+                val snapshot = uiTreeExtractor.capture(service, safetyGuard.screenWidth, safetyGuard.screenHeight)
+                onComplete(ExecutionResult(true, snapshot.toCompactSummary()))
+            }
+
+            is GeminiLiveProtocol.ValidatedAction.OpenApp -> {
+                val ok = launchAppByName(action.appName)
+                onComplete(
+                    ExecutionResult(
+                        success = ok,
+                        message = if (ok) "Launched ${action.appName}" else "Could not find installed app matching '${action.appName}'",
+                    ),
+                )
+            }
+
+            is GeminiLiveProtocol.ValidatedAction.GoogleSearch -> {
+                val ok = launchGoogleSearch(action.query)
+                onComplete(
+                    ExecutionResult(
+                        success = ok,
+                        message = if (ok) "Opened Google search for '${action.query}'" else "Could not open Google search",
+                    ),
+                )
+            }
+
+            is GeminiLiveProtocol.ValidatedAction.TapElement -> {
+                if (!safetyGuard.isGenerationValid(action.generation)) {
+                    return onComplete(ExecutionResult(false, "Rejected stale tap_element (screen changed or touched)"))
+                }
+                val currentSnapshot = uiTreeExtractor.latestSnapshot.takeIf { it.elements.isNotEmpty() }
+                    ?: uiTreeExtractor.capture(service, safetyGuard.screenWidth, safetyGuard.screenHeight)
+                val element = currentSnapshot.findByIndex(action.index)
+                    ?: return onComplete(ExecutionResult(false, "Element #${action.index} not found on current screen. Call get_screen_elements."))
+
+                val pt = SafetyGuard.mapNormalized(
+                    element.normX,
+                    element.normY,
+                    safetyGuard.screenWidth,
+                    safetyGuard.screenHeight,
+                ) ?: return onComplete(ExecutionResult(false, "Element #${action.index} coordinates out of bounds"))
+
+                val dispatchedGen = safetyGuard.captureGeneration()
+                overlayManager.movePointerAndPulse(pt.x, pt.y, press = true, durationMs = 100L)
+                dispatchStroke(StrokeDescription(pathAt(pt.x, pt.y), 0L, 45L), dispatchedGen, onComplete)
             }
 
             is GeminiLiveProtocol.ValidatedAction.Tap -> {
@@ -164,15 +219,31 @@ class GestureExecutor(
                 if (!safetyGuard.isGenerationValid(action.generation)) {
                     return onComplete(ExecutionResult(false, "Rejected stale type_text"))
                 }
-                val target = tracker.currentTarget()
-                    ?: return onComplete(ExecutionResult(false, "No safe active window for text input"))
-                val ok = typeText(target, action.text)
-                onComplete(
-                    ExecutionResult(
-                        success = ok,
-                        message = if (ok) "Typed text" else "No focused editable non-password field",
-                    ),
-                )
+                val elementIdx = action.elementIndex
+                if (elementIdx != null) {
+                    val snap = uiTreeExtractor.latestSnapshot.takeIf { it.elements.isNotEmpty() }
+                        ?: uiTreeExtractor.capture(service, safetyGuard.screenWidth, safetyGuard.screenHeight)
+                    val el = snap.findByIndex(elementIdx)
+                    val pt = el?.let {
+                        SafetyGuard.mapNormalized(it.normX, it.normY, safetyGuard.screenWidth, safetyGuard.screenHeight)
+                    }
+                    if (pt != null) {
+                        val gen = safetyGuard.captureGeneration()
+                        overlayManager.movePointerAndPulse(pt.x, pt.y, press = true, durationMs = 80L)
+                        dispatchStroke(StrokeDescription(pathAt(pt.x, pt.y), 0L, 45L), gen) { tapRes ->
+                            if (!tapRes.success) {
+                                onComplete(tapRes)
+                            } else {
+                                main.postDelayed({
+                                    refreshTargetAndBounds()
+                                    performTypeAndSubmit(action.text, action.submit, onComplete)
+                                }, 240L)
+                            }
+                        }
+                        return
+                    }
+                }
+                performTypeAndSubmit(action.text, action.submit, onComplete)
             }
 
             is GeminiLiveProtocol.ValidatedAction.PressKey -> {
@@ -190,7 +261,73 @@ class GestureExecutor(
         }
     }
 
-    private fun typeText(target: WindowTracker.Target, text: String): Boolean {
+    private fun performTypeAndSubmit(
+        text: String,
+        submit: Boolean,
+        onComplete: (ExecutionResult) -> Unit,
+    ) {
+        val target = tracker.currentTarget()
+            ?: return onComplete(ExecutionResult(false, "No safe active window for text input"))
+        val typed = typeText(target, text, replaceExisting = submit)
+        if (!typed) {
+            return onComplete(ExecutionResult(false, "No focused editable non-password field"))
+        }
+        if (!submit) {
+            return onComplete(ExecutionResult(true, "Typed text"))
+        }
+        main.postDelayed({
+            val submitted = pressKey("enter")
+            onComplete(
+                ExecutionResult(
+                    success = true,
+                    message = if (submitted) "Typed and submitted" else "Typed text (submit key unavailable)",
+                ),
+            )
+        }, 120L)
+    }
+
+    private fun launchAppByName(rawQuery: String): Boolean {
+        val query = rawQuery.trim().lowercase()
+        val pm = service.packageManager
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(launcherIntent, 0)
+            .filter { it.activityInfo.packageName != service.packageName }
+
+        val match = apps.firstOrNull {
+            it.loadLabel(pm).toString().trim().equals(query, ignoreCase = true)
+        } ?: apps.firstOrNull {
+            it.loadLabel(pm).toString().trim().lowercase().startsWith(query)
+        } ?: apps.firstOrNull {
+            it.loadLabel(pm).toString().trim().lowercase().contains(query)
+        } ?: apps.firstOrNull {
+            it.activityInfo.packageName.lowercase().contains(query)
+        } ?: return false
+
+        val launch = pm.getLaunchIntentForPackage(match.activityInfo.packageName) ?: return false
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        return runCatching {
+            service.startActivity(launch)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun launchGoogleSearch(query: String): Boolean {
+        val url = "https://www.google.com/search?q=${Uri.encode(query)}"
+        val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { service.startActivity(browserIntent); true }.getOrDefault(false)) {
+            return true
+        }
+        val webSearchIntent = Intent(Intent.ACTION_WEB_SEARCH)
+            .putExtra(SearchManager.QUERY, query)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            service.startActivity(webSearchIntent)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun typeText(target: WindowTracker.Target, text: String, replaceExisting: Boolean): Boolean {
         val ime = service.inputMethod
         val info = ime?.currentInputEditorInfo
         val connection = if (info != null && ime.currentInputStarted) ime.currentInputConnection else null
@@ -213,7 +350,11 @@ class GestureExecutor(
             return false
         }
 
-        if (connection != null && info != null &&
+        if (!node.isFocused) {
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        }
+
+        if (!replaceExisting && connection != null && info != null &&
             info.packageName == node.packageName?.toString() &&
             !WindowTracker.isSensitiveInputType(info.inputType)
         ) {
@@ -221,20 +362,35 @@ class GestureExecutor(
             return true
         }
 
-        val existing = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
-        val selStart = node.textSelectionStart
-        val selEnd = node.textSelectionEnd
-        val updated = if (selStart >= 0 && selEnd >= selStart && selEnd <= existing.length) {
-            existing.replaceRange(selStart, selEnd, text)
+        val updated = if (replaceExisting) {
+            text
         } else {
-            existing + text
+            val existing = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
+            val selStart = node.textSelectionStart
+            val selEnd = node.textSelectionEnd
+            if (selStart >= 0 && selEnd >= selStart && selEnd <= existing.length) {
+                existing.replaceRange(selStart, selEnd, text)
+            } else {
+                existing + text
+            }
         }
-        return node.performAction(
+
+        val setOk = node.performAction(
             AccessibilityNodeInfo.ACTION_SET_TEXT,
             Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, updated)
             },
         )
+        if (setOk) return true
+
+        if (connection != null && info != null &&
+            info.packageName == node.packageName?.toString() &&
+            !WindowTracker.isSensitiveInputType(info.inputType)
+        ) {
+            connection.commitText(text, 1, null)
+            return true
+        }
+        return false
     }
 
     private fun pressKey(key: String): Boolean {
@@ -245,23 +401,34 @@ class GestureExecutor(
             "notifications" -> service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
             "enter", "backspace" -> {
                 val target = tracker.currentTarget() ?: return false
-                val ime = service.inputMethod ?: return false
-                val info = ime.currentInputEditorInfo ?: return false
-                val conn = if (ime.currentInputStarted) ime.currentInputConnection else null
-                if (conn == null || WindowTracker.isSensitiveInputType(info.inputType)) return false
-                if (target.imeBinding == null && info.packageName != target.packageName) return false
+                val ime = service.inputMethod
+                val info = ime?.currentInputEditorInfo
+                val conn = if (ime != null && ime.currentInputStarted) ime.currentInputConnection else null
+                if (conn != null && info != null && !WindowTracker.isSensitiveInputType(info.inputType) &&
+                    (target.imeBinding != null || info.packageName == target.packageName)
+                ) {
+                    if (key == "enter") {
+                        val action = info.imeOptions and EditorInfo.IME_MASK_ACTION
+                        if (action in EditorInfo.IME_ACTION_GO..EditorInfo.IME_ACTION_PREVIOUS) {
+                            conn.performEditorAction(action)
+                            return true
+                        }
+                        sendKeyPress(conn, KeyEvent.KEYCODE_ENTER)
+                    } else {
+                        sendKeyPress(conn, KeyEvent.KEYCODE_DEL)
+                    }
+                    return true
+                }
 
                 if (key == "enter") {
-                    val action = info.imeOptions and EditorInfo.IME_MASK_ACTION
-                    if (action in EditorInfo.IME_ACTION_GO..EditorInfo.IME_ACTION_PREVIOUS) {
-                        conn.performEditorAction(action)
-                        return true
+                    val focusedNode = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: target.editableNode
+                    if (focusedNode != null && !focusedNode.isPassword &&
+                        !WindowTracker.isSensitiveInputType(focusedNode.inputType)
+                    ) {
+                        return focusedNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
                     }
-                    sendKeyPress(conn, KeyEvent.KEYCODE_ENTER)
-                } else {
-                    sendKeyPress(conn, KeyEvent.KEYCODE_DEL)
                 }
-                true
+                false
             }
             else -> false
         }

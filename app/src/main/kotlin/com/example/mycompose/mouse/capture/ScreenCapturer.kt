@@ -222,10 +222,10 @@ class ScreenCapturer(
 
     companion object {
         private const val TAG = "MouseScreenCapturer"
-        private const val MAX_LONG_EDGE = 512
-        private const val MIN_CHANGE_INTERVAL_MS = 600L
-        private const val HEARTBEAT_INTERVAL_MS = 4000L
-        private const val JPEG_QUALITY = 50
+        private const val MAX_LONG_EDGE = 900
+        private const val MIN_CHANGE_INTERVAL_MS = 500L
+        private const val HEARTBEAT_INTERVAL_MS = 3500L
+        private const val JPEG_QUALITY = 70
 
         fun computeCaptureSize(screenWidth: Int, screenHeight: Int): Pair<Int, Int> {
             val w = screenWidth.coerceAtLeast(1)
