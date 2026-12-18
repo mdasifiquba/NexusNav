@@ -1,0 +1,8 @@
+<resources>
+    <color name="mouse_blue">#459DFF</color>
+    <color name="mouse_bg">#000000</color>
+    <color name="mouse_surface">#161619</color>
+    <color name="mouse_panel">#222225</color>
+    <color name="mouse_ink">#E6E6E6</color>
+    <color name="mouse_muted">#A1A1A6</color>
+</resources>

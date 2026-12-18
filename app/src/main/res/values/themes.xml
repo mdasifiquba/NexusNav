@@ -1,0 +1,12 @@
+<resources>
+    <style name="Theme.Mouse" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/mouse_bg</item>
+        <item name="android:colorAccent">@color/mouse_blue</item>
+        <item name="android:statusBarColor">@color/mouse_bg</item>
+        <item name="android:navigationBarColor">@color/mouse_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+
+    <style name="Theme.ComposeEmptyActivity" parent="Theme.Mouse" />
+</resources>

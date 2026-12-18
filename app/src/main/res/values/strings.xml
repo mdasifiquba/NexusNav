@@ -1,0 +1,27 @@
+<resources>
+    <string name="app_name">Mouse</string>
+    <string name="controls_name">Mouse Controls</string>
+    <string name="controls_description">During a live session, Mouse reads the focused window and performs taps, swipes, and text input on your behalf. Touching the screen immediately interrupts AI control so you stay in charge.</string>
+    <string name="controls_wait">Connecting to Mouse Controls…</string>
+    <string name="controls_timeout">Mouse Controls did not connect. Tap Start to try again.</string>
+    <string name="controls_hint">Turn on Mouse Controls. If blocked by Android, open App info → ⋮ → Allow restricted settings.</string>
+
+    <string name="widget_name">Start Mouse</string>
+    <string name="widget_description">One-tap voice and screen session with Gemini Live.</string>
+    <string name="add_widget">Add Widget to Home</string>
+    <string name="add_tile">Add to Quick Settings</string>
+    <string name="tile_active">Active</string>
+    <string name="tile_inactive">Inactive</string>
+    <string name="tile_already_added">Mouse is already in Quick Settings.</string>
+    <string name="manual_tile">Open Quick Settings, tap Edit, and add Mouse.</string>
+    <string name="manual_widget">Touch and hold an empty spot on your Home screen, then choose Widgets → Mouse → Start Mouse.</string>
+
+    <string name="connecting">Connecting…</string>
+    <string name="listening">Listening</string>
+    <string name="session_active">Mouse Live session active</string>
+    <string name="session_stop">Stop</string>
+    <string name="session_timeout">Max session length reached</string>
+    <string name="start_voice">Start Mouse</string>
+    <string name="stop_voice">Stop Mouse</string>
+    <string name="more_options">More options</string>
+</resources>
