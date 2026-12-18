@@ -8,9 +8,9 @@ Speak naturally in Hindi, English, or any supported language while Mouse sees yo
 
 ## Visuals
 
-| Welcome | API Key & Model Setup | Main Hub Orb | Active Listening Overlay |
-| :---: | :---: | :---: | :---: |
-| <img src="docs/screen-welcome.png" width="200" alt="Welcome Screen" /> | <img src="docs/screen-setup.png" width="200" alt="API Key & Model Setup" /> | <img src="docs/screen-home.png" width="200" alt="Main Hub Orb" /> | <img src="docs/screen-overlay.png" width="200" alt="Active Listening Overlay" /> |
+| Welcome | API Key & Model Setup | Main Hub Orb | Quick Menu & Readiness | Active Listening Overlay |
+| :---: | :---: | :---: | :---: | :---: |
+| <img src="docs/screen-welcome.png" width="160" alt="Welcome Screen" /> | <img src="docs/screen-setup.png" width="160" alt="API Key & Model Setup" /> | <img src="docs/screen-home.png" width="160" alt="Main Hub Orb" /> | <img src="docs/screen-menu.png" width="160" alt="Quick Menu & Readiness" /> | <img src="docs/screen-overlay.png" width="160" alt="Active Listening Overlay" /> |
 
 ---
 
