@@ -26,6 +26,7 @@ import com.example.mycompose.mouse.accessibility.OverlayManager
 import com.example.mycompose.mouse.accessibility.SafetyGuard
 import com.example.mycompose.mouse.accessibility.UiTreeExtractor
 import com.example.mycompose.mouse.auth.ApiKeyStore
+import com.example.mycompose.mouse.auth.RoutineStore
 import com.example.mycompose.mouse.live.GeminiLiveClient
 import com.example.mycompose.mouse.live.GeminiLiveProtocol
 import com.example.mycompose.mouse.ui.StartWidget
@@ -134,10 +135,19 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
             // Immediately leave the setup UI so we capture the user's actual home/target screen.
             ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
 
+            val routineStore = RoutineStore(this)
+            val savedRoutinesText = routineStore.listRoutines()
+                .take(8)
+                .joinToString("\n") { "- ${it.title}: ${it.instructions}" }
+            val activeRoutinePrompt = intent.getStringExtra(EXTRA_ROUTINE_PROMPT).orEmpty()
+
             val setupOptions = GeminiLiveProtocol.SetupOptions(
                 modelId = config.modelId,
                 customSystemPrompt = config.systemPrompt,
                 languageHint = config.language,
+                savedRoutinesSummary = savedRoutinesText,
+                memoryNotes = routineStore.getMemoryNotes(),
+                activeRoutinePrompt = activeRoutinePrompt,
             )
 
             val client = GeminiLiveClient(
@@ -383,6 +393,7 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
 
             val shouldIncludeElements = executor != null &&
                 action !is GeminiLiveProtocol.ValidatedAction.GetScreenElements &&
+                action !is GeminiLiveProtocol.ValidatedAction.ReadScreenText &&
                 action !is GeminiLiveProtocol.ValidatedAction.DrawAnnotation &&
                 action !is GeminiLiveProtocol.ValidatedAction.ClearAnnotations
 
@@ -391,6 +402,7 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
                     action is GeminiLiveProtocol.ValidatedAction.GoogleSearch ||
                     action is GeminiLiveProtocol.ValidatedAction.Tap ||
                     action is GeminiLiveProtocol.ValidatedAction.TapElement ||
+                    action is GeminiLiveProtocol.ValidatedAction.FindAndTap ||
                     action is GeminiLiveProtocol.ValidatedAction.Scroll ||
                     action is GeminiLiveProtocol.ValidatedAction.PressKey
                 ) {
@@ -517,6 +529,7 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
         const val ACTION_STOP = "com.example.mycompose.mouse.ACTION_STOP"
         const val EXTRA_PROJECTION_CODE = "projection_code"
         const val EXTRA_PROJECTION_DATA = "projection_data"
+        const val EXTRA_ROUTINE_PROMPT = "routine_prompt"
 
         @Volatile
         var activeInstance: LiveSessionService? = null

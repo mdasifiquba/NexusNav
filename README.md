@@ -18,9 +18,12 @@ Speak naturally in Hindi, English, or any supported language while **NexusNav** 
 
 - **User-Supplied Gemini API Key (Encrypted)**: Stored locally using `AndroidKeyStore` AES-256-GCM (`ApiKeyStore`). Never hardcoded or logged.
 - **Accurate UI Element & App Control (`UiTreeExtractor` + `GestureExecutor`)**:
-  - `get_screen_elements` & `tap_element(index)`: Extracts exact bounding boxes and labels of visible interactive UI nodes so NexusNav taps the right button or file instead of guessing blind coordinates.
+  - `get_screen_elements`, `tap_element(index)` & `find_and_tap(text)` (with auto-scroll): Extracts exact bounding boxes and labels of visible interactive UI nodes so NexusNav taps the right button or file instead of guessing blind coordinates.
+  - `read_screen_text()`: Reads full visible screen text for accurate summarization and translation.
   - `open_app(name)` & `google_search(query)`: Directly launches installed apps and opens Google searches reliably.
   - Focus-aware `type_text(..., submit=true, element_index=...)` with `ACTION_IME_ENTER` fallback.
+- **Saved Routines & Personal Memory (`RoutineStore`)**:
+  - Save custom multi-step workflows and personal preferences right inside NexusNav—tap **Run** or trigger them by voice anytime.
 - **Low-Latency Bidirectional Streaming**:
   - Upstream: `16 kHz` mono PCM mic audio (`VOICE_COMMUNICATION` + `MODE_IN_COMMUNICATION` hardware AEC/AGC/NS, 20 ms chunks via `realtimeInput.audio`) and backpressure-guarded `900px` JPEG screen frames (`realtimeInput.video`).
   - Downstream: `24 kHz` mono PCM audio playback (`USAGE_VOICE_COMMUNICATION`) with instant barge-in queue flush on `serverContent.interrupted`.

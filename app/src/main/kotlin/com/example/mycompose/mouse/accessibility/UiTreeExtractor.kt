@@ -30,6 +30,14 @@ class UiTreeExtractor {
     ) {
         fun findByIndex(index: Int): ElementInfo? = elements.firstOrNull { it.index == index }
 
+        fun findBestMatch(query: String): ElementInfo? {
+            val q = query.trim().lowercase()
+            if (q.isEmpty()) return null
+            return elements.firstOrNull { it.label.trim().equals(q, ignoreCase = true) }
+                ?: elements.firstOrNull { it.label.trim().lowercase().startsWith(q) }
+                ?: elements.firstOrNull { it.label.trim().lowercase().contains(q) }
+        }
+
         fun toCompactSummary(maxItems: Int = MAX_SUMMARY_ITEMS): String {
             if (elements.isEmpty()) return "No interactive accessibility elements exposed in current window."
             return buildString {
@@ -140,9 +148,38 @@ class UiTreeExtractor {
         return Snapshot(pkg, collected).also { latestSnapshot = it }
     }
 
+    fun extractReadableText(service: AccessibilityService): String {
+        val allWindows = service.windows ?: emptyList()
+        val activeWindow = allWindows.firstOrNull { it.isFocused }
+            ?: allWindows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive }
+        val root = activeWindow?.root ?: service.rootInActiveWindow ?: return "No readable window active."
+        if (root.packageName?.toString() == service.packageName) {
+            return "NexusNav setup screen is active."
+        }
+        val lines = LinkedHashSet<String>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && visited < MAX_TEXT_NODES && lines.size < MAX_TEXT_LINES) {
+            val node = queue.removeFirst()
+            visited++
+            if (!node.isVisibleToUser) continue
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            if (text.isNotEmpty()) lines.add(text.replace('\n', ' '))
+            else if (desc.isNotEmpty()) lines.add(desc.replace('\n', ' '))
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let(queue::addLast)
+            }
+        }
+        return if (lines.isEmpty()) "No text found on screen." else lines.joinToString("\n").take(3500)
+    }
+
     companion object {
         private const val MAX_NODES = 220
         private const val MAX_ELEMENTS = 45
         private const val MAX_SUMMARY_ITEMS = 40
+        private const val MAX_TEXT_NODES = 320
+        private const val MAX_TEXT_LINES = 80
     }
 }

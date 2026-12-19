@@ -37,6 +37,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -89,6 +91,7 @@ import androidx.compose.ui.unit.sp
 import com.example.mycompose.mouse.R
 import com.example.mycompose.mouse.accessibility.ControlAccessibilityService
 import com.example.mycompose.mouse.auth.ApiKeyStore
+import com.example.mycompose.mouse.auth.RoutineStore
 import com.example.mycompose.mouse.capture.LiveSessionService
 
 /**
@@ -103,14 +106,17 @@ class MainActivity : ComponentActivity() {
         ACCESS,
         HOME,
         SETTINGS,
+        ROUTINES,
     }
 
     private val keyStore by lazy { ApiKeyStore(applicationContext) }
+    private val routineStore by lazy { RoutineStore(applicationContext) }
     private val controlsComponent by lazy { ComponentName(this, ControlAccessibilityService::class.java) }
 
     private var currentPage by mutableStateOf(Page.WELCOME)
     private var resumeTrigger by mutableIntStateOf(0)
     private var pendingStart by mutableStateOf(false)
+    private var pendingRoutinePrompt by mutableStateOf("")
     private var widgetStartRequested = false
     private var localHintMessage by mutableStateOf("")
 
@@ -142,8 +148,11 @@ class MainActivity : ComponentActivity() {
             val intent = Intent(this, LiveSessionService::class.java)
                 .putExtra(LiveSessionService.EXTRA_PROJECTION_CODE, result.resultCode)
                 .putExtra(LiveSessionService.EXTRA_PROJECTION_DATA, result.data)
+                .putExtra(LiveSessionService.EXTRA_ROUTINE_PROMPT, pendingRoutinePrompt)
+            pendingRoutinePrompt = ""
             startForegroundService(intent)
         } else if (shouldStart) {
+            pendingRoutinePrompt = ""
             localHintMessage = "Screen sharing cancelled."
         }
     }
@@ -175,12 +184,14 @@ class MainActivity : ComponentActivity() {
             val notifGranted = remember(refreshTick) { hasNotificationPermission() }
             val hasApiKey = remember(refreshTick, currentPage) { keyStore.hasApiKey() }
             val liveConfig = remember(refreshTick, currentPage) { keyStore.getLiveConfig() }
+            val savedRoutines = remember(refreshTick, currentPage) { routineStore.listRoutines() }
+            val memoryNotes = remember(refreshTick, currentPage) { routineStore.getMemoryNotes() }
 
             BackHandler(enabled = currentPage != Page.HOME && currentPage != Page.WELCOME) {
                 currentPage = when (currentPage) {
                     Page.API_KEY -> Page.WELCOME
                     Page.ACCESS -> Page.API_KEY
-                    Page.SETTINGS -> Page.HOME
+                    Page.SETTINGS, Page.ROUTINES -> Page.HOME
                     else -> Page.HOME
                 }
             }
@@ -246,6 +257,7 @@ class MainActivity : ComponentActivity() {
                             controlsReady = controlsConnected,
                             hasApiKey = hasApiKey,
                             micGranted = micGranted,
+                            routineCount = savedRoutines.size,
                             modelId = liveConfig.modelId,
                             offerWidgetPin = shouldOfferWidget(sessionStatus),
                             onToggleSession = {
@@ -256,10 +268,33 @@ class MainActivity : ComponentActivity() {
                                 }
                             },
                             onOpenSettings = { currentPage = Page.SETTINGS },
+                            onOpenRoutines = { currentPage = Page.ROUTINES },
                             onOpenAccessChecklist = { currentPage = Page.ACCESS },
                             onPinWidget = { pinWidget() },
                             onAddTile = { requestQuickSettingsTile() },
                             onReplaySetup = { currentPage = Page.WELCOME },
+                        )
+
+                        Page.ROUTINES -> RoutinesScreen(
+                            routines = savedRoutines,
+                            initialMemoryNotes = memoryNotes,
+                            onBack = { currentPage = Page.HOME },
+                            onSaveRoutine = { title, instructions ->
+                                routineStore.saveRoutine(title, instructions)
+                                resumeTrigger++
+                            },
+                            onDeleteRoutine = { id ->
+                                routineStore.deleteRoutine(id)
+                                resumeTrigger++
+                            },
+                            onRunRoutine = { routine ->
+                                currentPage = Page.HOME
+                                startLiveSession("${routine.title}: ${routine.instructions}")
+                            },
+                            onSaveMemory = { notes ->
+                                routineStore.saveMemoryNotes(notes)
+                                resumeTrigger++
+                            },
                         )
 
                         Page.SETTINGS -> SettingsScreen(
@@ -305,9 +340,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startLiveSession() {
+    private fun startLiveSession(routinePrompt: String = "") {
         if (LiveSessionService.activeInstance != null || pendingStart) return
         localHintMessage = ""
+        pendingRoutinePrompt = routinePrompt
         if (!keyStore.hasApiKey()) {
             currentPage = Page.API_KEY
             return
@@ -676,6 +712,7 @@ private fun ChecklistCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HomeScreen(
     sessionStatus: LiveSessionService.Status,
@@ -684,10 +721,12 @@ private fun HomeScreen(
     controlsReady: Boolean,
     hasApiKey: Boolean,
     micGranted: Boolean,
+    routineCount: Int,
     modelId: String,
     offerWidgetPin: Boolean,
     onToggleSession: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenRoutines: () -> Unit,
     onOpenAccessChecklist: () -> Unit,
     onPinWidget: () -> Unit,
     onAddTile: () -> Unit,
@@ -742,6 +781,13 @@ private fun HomeScreen(
                     onDismissRequest = { menuExpanded = false },
                     modifier = Modifier.background(JoyridePalette.Panel),
                 ) {
+                    DropdownMenuItem(
+                        text = { Text("Saved Routines & Memory", color = JoyridePalette.Ink) },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenRoutines()
+                        },
+                    )
                     DropdownMenuItem(
                         text = { Text("API Key & Model Settings", color = JoyridePalette.Ink) },
                         onClick = {
@@ -868,9 +914,9 @@ private fun HomeScreen(
                 .padding(bottom = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 StatusPill(
                     label = if (hasApiKey) "Gemini Key" else "No API Key",
@@ -886,6 +932,11 @@ private fun HomeScreen(
                     label = if (micGranted) "Mic Ready" else "Mic Needed",
                     ok = micGranted,
                     onClick = onOpenAccessChecklist,
+                )
+                StatusPill(
+                    label = "Routines ($routineCount)",
+                    ok = true,
+                    onClick = onOpenRoutines,
                 )
             }
             Spacer(Modifier.height(10.dp))

@@ -16,6 +16,9 @@ class GeminiLiveProtocolTest {
                 modelId = "gemini-2.5-flash-native-audio-preview-12-2025",
                 customSystemPrompt = "Be concise",
                 languageHint = "Hindi",
+                savedRoutinesSummary = "- Morning Brief: Open Gmail and read subjects",
+                memoryNotes = "Prefer Chrome",
+                activeRoutinePrompt = "Morning Brief: Open Gmail and read subjects",
             ),
         )
         val setup = setupMsg.getJSONObject("setup")
@@ -36,6 +39,8 @@ class GeminiLiveProtocolTest {
             .getString("text")
         assertTrue(sysText.contains("Hindi"))
         assertTrue(sysText.contains("Be concise"))
+        assertTrue(sysText.contains("Morning Brief"))
+        assertTrue(sysText.contains("Prefer Chrome"))
 
         val decls = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
         val names = (0 until decls.length()).map { decls.getJSONObject(it).getString("name") }.toSet()
@@ -43,6 +48,8 @@ class GeminiLiveProtocolTest {
             names.containsAll(
                 listOf(
                     "get_screen_elements",
+                    "read_screen_text",
+                    "find_and_tap",
                     "tap_element",
                     "open_app",
                     "google_search",
@@ -220,6 +227,26 @@ class GeminiLiveProtocolTest {
         assertEquals(
             GeminiLiveProtocol.ValidatedAction.TypeText("mouse", true, 3, null),
             GeminiLiveProtocol.parseAndValidateToolCall(validType).getOrThrow(),
+        )
+
+        val validFindTap = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok5",
+            name = "find_and_tap",
+            args = JSONObject().put("text", "Download").put("max_scrolls", 3),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.FindAndTap("Download", 3, null),
+            GeminiLiveProtocol.parseAndValidateToolCall(validFindTap).getOrThrow(),
+        )
+
+        val validRead = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok6",
+            name = "read_screen_text",
+            args = JSONObject(),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.ReadScreenText,
+            GeminiLiveProtocol.parseAndValidateToolCall(validRead).getOrThrow(),
         )
     }
 }

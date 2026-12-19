@@ -85,6 +85,23 @@ class GestureExecutor(
                 onComplete(ExecutionResult(true, snapshot.toCompactSummary()))
             }
 
+            is GeminiLiveProtocol.ValidatedAction.ReadScreenText -> {
+                val text = uiTreeExtractor.extractReadableText(service)
+                onComplete(ExecutionResult(true, text))
+            }
+
+            is GeminiLiveProtocol.ValidatedAction.FindAndTap -> {
+                if (!safetyGuard.isGenerationValid(action.generation)) {
+                    return onComplete(ExecutionResult(false, "Rejected stale find_and_tap"))
+                }
+                findAndTapWithScroll(
+                    query = action.text,
+                    remainingScrolls = action.maxScrolls,
+                    expectedGen = safetyGuard.captureGeneration(),
+                    onComplete = onComplete,
+                )
+            }
+
             is GeminiLiveProtocol.ValidatedAction.OpenApp -> {
                 val ok = launchAppByName(action.appName)
                 onComplete(
@@ -469,6 +486,62 @@ class GestureExecutor(
         }
         if (!accepted) {
             onComplete(ExecutionResult(false, "Accessibility gesture dispatch rejected"))
+        }
+    }
+
+    private fun findAndTapWithScroll(
+        query: String,
+        remainingScrolls: Int,
+        expectedGen: Long,
+        onComplete: (ExecutionResult) -> Unit,
+    ) {
+        if (safetyGuard.captureGeneration() != expectedGen) {
+            return onComplete(ExecutionResult(false, "Interrupted by user or window change"))
+        }
+        val snapshot = uiTreeExtractor.capture(service, safetyGuard.screenWidth, safetyGuard.screenHeight)
+        val match = snapshot.findBestMatch(query)
+        if (match != null) {
+            val pt = SafetyGuard.mapNormalized(
+                match.normX,
+                match.normY,
+                safetyGuard.screenWidth,
+                safetyGuard.screenHeight,
+            ) ?: return onComplete(ExecutionResult(false, "Matched element coordinates out of bounds"))
+            overlayManager.movePointerAndPulse(pt.x, pt.y, press = true, durationMs = 100L)
+            dispatchStroke(StrokeDescription(pathAt(pt.x, pt.y), 0L, 45L), expectedGen) { res ->
+                onComplete(
+                    if (res.success) ExecutionResult(true, "Tapped '${match.label}' (#${match.index})")
+                    else res,
+                )
+            }
+            return
+        }
+
+        if (remainingScrolls <= 0) {
+            return onComplete(ExecutionResult(false, "Could not find visible item matching '$query'"))
+        }
+
+        val start = SafetyGuard.mapNormalized(500, 740, safetyGuard.screenWidth, safetyGuard.screenHeight)
+        val end = SafetyGuard.mapNormalized(500, 280, safetyGuard.screenWidth, safetyGuard.screenHeight)
+        if (start == null || end == null) {
+            return onComplete(ExecutionResult(false, "Invalid screen bounds while scrolling for '$query'"))
+        }
+        val scrollPath = Path().apply {
+            moveTo(start.x, start.y)
+            lineTo(end.x, end.y)
+        }
+        overlayManager.movePointerAndPulse(start.x, start.y, press = false, durationMs = 70L)
+        overlayManager.movePointerAndPulse(end.x, end.y, press = false, durationMs = 240L)
+        dispatchStroke(StrokeDescription(scrollPath, 0L, 240L), expectedGen) { scrollRes ->
+            if (!scrollRes.success) {
+                onComplete(scrollRes)
+            } else {
+                main.postDelayed({
+                    refreshTargetAndBounds()
+                    val newGen = safetyGuard.captureGeneration()
+                    findAndTapWithScroll(query, remainingScrolls - 1, newGen, onComplete)
+                }, 260L)
+            }
         }
     }
 

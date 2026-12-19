@@ -32,6 +32,9 @@ object GeminiLiveProtocol {
         val customSystemPrompt: String = "",
         val languageHint: String = "",
         val voiceName: String = "Aoede",
+        val savedRoutinesSummary: String = "",
+        val memoryNotes: String = "",
+        val activeRoutinePrompt: String = "",
     )
 
     data class ToolCallRequest(
@@ -75,6 +78,8 @@ object GeminiLiveProtocol {
         data class OpenApp(val appName: String) : ValidatedAction()
         data class GoogleSearch(val query: String) : ValidatedAction()
         data object GetScreenElements : ValidatedAction()
+        data object ReadScreenText : ValidatedAction()
+        data class FindAndTap(val text: String, val maxScrolls: Int, val generation: Long?) : ValidatedAction()
         data class DrawAnnotation(
             val kind: String,
             val x: Int,
@@ -97,21 +102,37 @@ object GeminiLiveProtocol {
         return if (trimmed.startsWith("models/")) trimmed else "models/$trimmed"
     }
 
-    fun buildDefaultSystemInstruction(customPrompt: String = "", languageHint: String = ""): String {
+    fun buildDefaultSystemInstruction(
+        customPrompt: String = "",
+        languageHint: String = "",
+        savedRoutinesSummary: String = "",
+        memoryNotes: String = "",
+        activeRoutinePrompt: String = "",
+    ): String {
         val base = buildString {
             append(
                 "You are NexusNav, an accurate Android voice & screen assistant. " +
-                    "You receive live screenshots and can inspect exact interactive UI elements with get_screen_elements. " +
+                    "You receive live screenshots and can inspect exact interactive UI elements with get_screen_elements or read full screen text with read_screen_text. " +
                     "All coordinates use a normalized 0..1000 grid where (0,0) is top-left and (1000,1000) is bottom-right. " +
                     "Accuracy rules: " +
                     "1) To open an app, call open_app(name) directly instead of guessing app icons. " +
                     "2) To search Google, call google_search(query) directly, OR if already inside a search bar call type_text(text, submit=true, element_index=...). " +
-                    "3) Before tapping a specific file, setting, or button, call get_screen_elements first if unsure and tap_element(index) using the exact element number so you never hit the wrong item. " +
-                    "4) The user always retains physical control: if the user touches the screen or switches apps, stop acting on stale frames. " +
+                    "3) To open a specific file, setting, or item by name, prefer find_and_tap(text) (which auto-scrolls if needed) or get_screen_elements + tap_element(index) so you never tap the wrong item. " +
+                    "4) Ask for explicit verbal confirmation before sensitive actions such as deleting data, sending messages, or making payments. " +
+                    "5) The user always retains physical control: if the user touches the screen or switches apps, stop acting on stale frames. " +
                     "Keep spoken replies concise and confirm what you actually see on screen.",
             )
             if (languageHint.isNotBlank() && !languageHint.startsWith("Auto", ignoreCase = true)) {
                 append(" Preferred response language: ").append(languageHint.trim()).append('.')
+            }
+            if (memoryNotes.isNotBlank()) {
+                append("\nSaved user preferences/memory: ").append(memoryNotes.trim())
+            }
+            if (savedRoutinesSummary.isNotBlank()) {
+                append("\nSaved user routines (run when requested by name):\n").append(savedRoutinesSummary.trim())
+            }
+            if (activeRoutinePrompt.isNotBlank()) {
+                append("\nActive routine launched by user for this session: ").append(activeRoutinePrompt.trim())
             }
             if (customPrompt.isNotBlank()) {
                 append("\nAdditional user instructions: ").append(customPrompt.trim())
@@ -121,7 +142,13 @@ object GeminiLiveProtocol {
     }
 
     fun buildSetupMessage(options: SetupOptions): JSONObject {
-        val systemText = buildDefaultSystemInstruction(options.customSystemPrompt, options.languageHint)
+        val systemText = buildDefaultSystemInstruction(
+            customPrompt = options.customSystemPrompt,
+            languageHint = options.languageHint,
+            savedRoutinesSummary = options.savedRoutinesSummary,
+            memoryNotes = options.memoryNotes,
+            activeRoutinePrompt = options.activeRoutinePrompt,
+        )
 
         val generationConfig = JSONObject().apply {
             put("responseModalities", JSONArray().put("AUDIO"))
@@ -183,6 +210,27 @@ object GeminiLiveProtocol {
                 description = "Read the exact list of visible interactive UI elements (#index, role, label, normalized coordinates) on the current screen. Call this before tapping a specific file or button.",
                 properties = JSONObject(),
                 required = emptyList(),
+            ),
+        )
+
+        declarations.put(
+            functionDecl(
+                name = "read_screen_text",
+                description = "Extract all readable text visible on the current screen (articles, messages, file names, settings, errors) for accurate reading or summarizing.",
+                properties = JSONObject(),
+                required = emptyList(),
+            ),
+        )
+
+        declarations.put(
+            functionDecl(
+                name = "find_and_tap",
+                description = "Find a UI element matching text/label (auto-scrolling down if not immediately visible) and tap its exact center.",
+                properties = JSONObject()
+                    .put("text", stringProp("Visible label or partial text of the button, file, or item to tap"))
+                    .put("max_scrolls", intProp("Max downward scrolls if not visible yet (0..4, default 2)"))
+                    .put("generation", intProp("Optional frame generation counter")),
+                required = listOf("text"),
             ),
         )
 
@@ -486,6 +534,17 @@ object GeminiLiveProtocol {
 
         return when (call.name) {
             "get_screen_elements" -> Result.success(ValidatedAction.GetScreenElements)
+
+            "read_screen_text" -> Result.success(ValidatedAction.ReadScreenText)
+
+            "find_and_tap" -> {
+                val text = args.optString("text").trim()
+                if (text.isEmpty() || text.length > 160) {
+                    return Result.failure(IllegalArgumentException("find_and_tap text must be 1..160 chars"))
+                }
+                val maxScrolls = args.optInt("max_scrolls", 2).coerceIn(0, 4)
+                Result.success(ValidatedAction.FindAndTap(text, maxScrolls, generation))
+            }
 
             "tap_element" -> {
                 val index = args.optInt("index", -1)
