@@ -53,7 +53,7 @@ class OverlayManager(private val service: AccessibilityService) : AutoCloseable 
 
     private fun dp(v: Int): Int = (v * d).roundToInt()
 
-    private val topInset: Int = wm.maximumWindowMetrics.windowInsets
+    private fun currentTopInset(): Int = wm.maximumWindowMetrics.windowInsets
         .getInsetsIgnoringVisibility(
             android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.displayCutout(),
         ).top
@@ -62,7 +62,17 @@ class OverlayManager(private val service: AccessibilityService) : AutoCloseable 
     private val pointerLayer = PointerOverlayView(service)
     private val captionLayer = CaptionOverlayView(service)
 
-    private val rootLayer = FrameLayout(service).apply {
+    private val rootLayer = object : FrameLayout(service) {
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            val lp = captionLayer.layoutParams as? LayoutParams ?: return
+            val inset = currentTopInset()
+            val maxCaptionW = minOf(w - dp(32), dp(460)).coerceAtLeast(dp(180))
+            captionLayer.setMaxLabelWidth(maxCaptionW)
+            lp.setMargins(dp(16), inset + dp(8), dp(16), dp(48))
+            captionLayer.layoutParams = lp
+        }
+    }.apply {
         clipChildren = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         addView(inkLayer, MATCH_PARENT, MATCH_PARENT)
@@ -70,7 +80,7 @@ class OverlayManager(private val service: AccessibilityService) : AutoCloseable 
         addView(
             captionLayer,
             FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
-                .apply { setMargins(dp(16), topInset + dp(8), dp(16), dp(48)) },
+                .apply { setMargins(dp(16), currentTopInset() + dp(8), dp(16), dp(48)) },
         )
     }
 
@@ -202,7 +212,7 @@ class OverlayManager(private val service: AccessibilityService) : AutoCloseable 
                     pill,
                     overlayParams(WRAP_CONTENT, WRAP_CONTENT, FLAG_NOT_TOUCHABLE).apply {
                         gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                        y = topInset + dp(8)
+                        y = currentTopInset() + dp(8)
                     },
                 )
                 pill.postDelayed({ if (endPillView === pill) dismissEndPillInternal() }, 4_500L)
@@ -495,6 +505,10 @@ class OverlayManager(private val service: AccessibilityService) : AutoCloseable 
             statusText = text
             label.text = text
             waveform.setListeningState(active)
+        }
+
+        fun setMaxLabelWidth(maxPillWidthPx: Int) {
+            label.maxWidth = (maxPillWidthPx - dp(68)).coerceAtLeast(dp(120))
         }
 
         fun setVoiceActive(speaking: Boolean) {

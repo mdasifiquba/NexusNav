@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -82,13 +84,23 @@ fun SettingsScreen(
     var maxMinutes by remember { mutableIntStateOf(initialConfig.maxSessionMinutes) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(JoyridePalette.Background)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 16.dp),
+            .background(JoyridePalette.Background),
     ) {
+        val horizontalPad = when {
+            maxWidth < 360.dp -> 16.dp
+            maxWidth >= 600.dp -> 32.dp
+            else -> 24.dp
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = horizontalPad, vertical = 16.dp),
+        ) {
         if (showBackButton) {
             IconButton(
                 onClick = onBack,
@@ -313,6 +325,7 @@ fun SettingsScreen(
             )
         }
         Spacer(Modifier.height(20.dp))
+    }
     }
 }
 

@@ -36,6 +36,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -44,6 +45,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -162,7 +164,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         widgetStartRequested = isWidgetStart(intent)
 
-        currentPage = when {
+        currentPage = savedInstanceState?.getString("current_page")?.let {
+            runCatching { Page.valueOf(it) }.getOrNull()
+        } ?: when {
             LiveSessionService.activeInstance != null -> Page.HOME
             !keyStore.isWelcomed() -> Page.WELCOME
             !keyStore.hasApiKey() -> Page.API_KEY
@@ -206,7 +210,7 @@ class MainActivity : ComponentActivity() {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 520.dp),
+                        .widthIn(max = 600.dp),
                 ) {
                     when (currentPage) {
                         Page.WELCOME -> WelcomeScreen(
@@ -320,6 +324,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("current_page", currentPage.name)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -483,72 +492,90 @@ private fun WelcomeScreen(onNext: () -> Unit) {
         label = "glowPulse",
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 30.dp, vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Spacer(Modifier.height(24.dp))
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val compactHeight = maxHeight < 560.dp
+        val compactWidth = maxWidth < 360.dp
+        val horizontalPad = when {
+            compactWidth -> 18.dp
+            maxWidth >= 600.dp -> 40.dp
+            else -> 30.dp
+        }
+        val glowSize = when {
+            compactHeight -> 132.dp
+            maxWidth >= 600.dp -> 220.dp
+            else -> 188.dp
+        }
+        val cursorSize = glowSize * 0.49f
 
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                modifier = Modifier.size(196.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                JoyridePalette.Blue.copy(alpha = 0.36f * glowPulse),
-                                Color.Transparent,
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = horizontalPad, vertical = if (compactHeight) 14.dp else 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Spacer(Modifier.height(if (compactHeight) 8.dp else 24.dp))
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier.size(glowSize),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    JoyridePalette.Blue.copy(alpha = 0.36f * glowPulse),
+                                    Color.Transparent,
+                                ),
+                                center = Offset(size.width / 2f, size.height / 2f),
+                                radius = size.minDimension / 2f,
                             ),
-                            center = Offset(size.width / 2f, size.height / 2f),
-                            radius = size.minDimension / 2f,
-                        ),
+                        )
+                    }
+                    Image(
+                        painter = painterResource(R.drawable.cursor_pointer),
+                        contentDescription = null,
+                        modifier = Modifier.size(cursorSize),
                     )
                 }
-                Image(
-                    painter = painterResource(R.drawable.cursor_pointer),
-                    contentDescription = null,
-                    modifier = Modifier.size(96.dp),
+
+                Spacer(Modifier.height(if (compactHeight) 16.dp else 28.dp))
+                Text(
+                    text = "Hi, I'm NexusNav.",
+                    color = JoyridePalette.Ink,
+                    fontSize = if (compactWidth || compactHeight) 22.sp else 26.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(if (compactHeight) 12.dp else 18.dp))
+                Text(
+                    text = buildAnnotatedString {
+                        append("Ask me to help with anything on your phone—powered by Gemini Live, while ")
+                        withStyle(
+                            SpanStyle(
+                                color = JoyridePalette.BlueSoft.copy(alpha = 0.75f + 0.25f * glowPulse),
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                        ) {
+                            append("you always stay in control.")
+                        }
+                    },
+                    color = JoyridePalette.Ink,
+                    fontSize = if (compactWidth || compactHeight) 17.sp else 20.sp,
+                    lineHeight = if (compactWidth || compactHeight) 24.sp else 28.sp,
+                    textAlign = TextAlign.Center,
                 )
             }
 
-            Spacer(Modifier.height(28.dp))
-            Text(
-                text = "Hi, I'm NexusNav.",
-                color = JoyridePalette.Ink,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(18.dp))
-            Text(
-                text = buildAnnotatedString {
-                    append("Ask me to help with anything on your phone—powered by Gemini Live, while ")
-                    withStyle(
-                        SpanStyle(
-                            color = JoyridePalette.BlueSoft.copy(alpha = 0.75f + 0.25f * glowPulse),
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                    ) {
-                        append("you always stay in control.")
-                    }
-                },
-                color = JoyridePalette.Ink,
-                fontSize = 20.sp,
-                lineHeight = 28.sp,
-                textAlign = TextAlign.Center,
+            Spacer(Modifier.height(if (compactHeight) 18.dp else 24.dp))
+            PillButton(
+                label = "Next",
+                primary = true,
+                onClick = onNext,
             )
         }
-
-        PillButton(
-            label = "Next",
-            primary = true,
-            onClick = onNext,
-        )
     }
 }
 
@@ -564,12 +591,19 @@ private fun AccessChecklistScreen(
     onRequestPermissions: () -> Unit,
     onContinue: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 16.dp),
-    ) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val horizontalPad = when {
+            maxWidth < 360.dp -> 16.dp
+            maxWidth >= 600.dp -> 32.dp
+            else -> 24.dp
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = horizontalPad, vertical = 16.dp),
+        ) {
         IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -654,6 +688,7 @@ private fun AccessChecklistScreen(
             onClick = onContinue,
         )
         Spacer(Modifier.height(12.dp))
+    }
     }
 }
 
@@ -754,198 +789,220 @@ private fun HomeScreen(
         label = "livePulse",
     )
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 12.dp),
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize(),
     ) {
-        // Top-right Joyride "•••" overflow button
-        if (!live && !pendingStart) {
-            Box(modifier = Modifier.align(Alignment.TopEnd)) {
-                IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x1AFFFFFF)),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreHoriz,
-                        contentDescription = "More options",
-                        tint = Color.White,
-                    )
-                }
-
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    modifier = Modifier.background(JoyridePalette.Panel),
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("Saved Routines & Memory", color = JoyridePalette.Ink) },
-                        onClick = {
-                            menuExpanded = false
-                            onOpenRoutines()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("API Key & Model Settings", color = JoyridePalette.Ink) },
-                        onClick = {
-                            menuExpanded = false
-                            onOpenSettings()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Permissions & Controls", color = JoyridePalette.Ink) },
-                        onClick = {
-                            menuExpanded = false
-                            onOpenAccessChecklist()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Add Widget to Home", color = JoyridePalette.Ink) },
-                        onClick = {
-                            menuExpanded = false
-                            onPinWidget()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Add to Quick Settings", color = JoyridePalette.Ink) },
-                        onClick = {
-                            menuExpanded = false
-                            onAddTile()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Replay setup", color = JoyridePalette.Ink) },
-                        onClick = {
-                            menuExpanded = false
-                            onReplaySetup()
-                        },
-                    )
-                }
-            }
+        val compactHeight = maxHeight < 500.dp
+        val horizontalPad = when {
+            maxWidth < 360.dp -> 16.dp
+            maxWidth >= 600.dp -> 32.dp
+            else -> 24.dp
         }
+        val orbSize = minOf(maxHeight * 0.42f, maxWidth * 0.54f).coerceIn(136.dp, 232.dp)
+        val cursorSize = orbSize * 0.35f
+        val orbLabelSize = if (orbSize < 170.dp) 19.sp else 23.sp
 
-        // Centered 204dp Joyride circular orb + cursor + Start/Stop
-        Column(
-            modifier = Modifier.align(Alignment.Center),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(204.dp)
-                    .scale(buttonScale)
-                    .clip(CircleShape)
-                    .clickable(
-                        enabled = live || !pendingStart,
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = onToggleSession,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val washColor = if (live) JoyridePalette.Green else JoyridePalette.Blue
-                    val alpha = if (live) 0.42f * livePulse else 0.34f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(washColor.copy(alpha = alpha), Color(0x16459DFF), Color.Transparent),
-                            center = Offset(size.width / 2f, size.height / 2f),
-                            radius = size.minDimension / 2f,
-                        ),
-                    )
-                    drawCircle(
-                        color = Color(0x55ABDCFF),
-                        radius = size.minDimension / 2f - 2.dp.toPx(),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx()),
-                    )
-                }
-
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Image(
-                        painter = painterResource(R.drawable.cursor_pointer),
-                        contentDescription = null,
-                        modifier = Modifier.size(72.dp),
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = if (live) "Stop" else "Start",
-                        color = Color.White,
-                        fontSize = 23.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = (-0.3).sp,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(18.dp))
-
-            if (offerWidgetPin && statusMessage.isBlank()) {
-                Text(
-                    text = "Add Widget to Home",
-                    color = JoyridePalette.BlueSoft,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(onClick = onPinWidget)
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                )
-            } else if (statusMessage.isNotBlank()) {
-                Text(
-                    text = statusMessage,
-                    color = JoyridePalette.Muted,
-                    fontSize = 15.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
-            }
-        }
-
-        // Bottom readiness chips & model summary
         Column(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(bottom = 12.dp),
+                .fillMaxSize()
+                .let { if (compactHeight) it.verticalScroll(rememberScrollState()) else it }
+                .padding(horizontal = horizontalPad, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            // Top bar with Joyride "•••" overflow button
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
             ) {
-                StatusPill(
-                    label = if (hasApiKey) "Gemini Key" else "No API Key",
-                    ok = hasApiKey,
-                    onClick = onOpenSettings,
-                )
-                StatusPill(
-                    label = if (controlsReady) "Controls Ready" else "Controls Off",
-                    ok = controlsReady,
-                    onClick = onOpenAccessChecklist,
-                )
-                StatusPill(
-                    label = if (micGranted) "Mic Ready" else "Mic Needed",
-                    ok = micGranted,
-                    onClick = onOpenAccessChecklist,
-                )
-                StatusPill(
-                    label = "Routines ($routineCount)",
-                    ok = true,
-                    onClick = onOpenRoutines,
+                if (!live && !pendingStart) {
+                    Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x1AFFFFFF)),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreHoriz,
+                                contentDescription = "More options",
+                                tint = Color.White,
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false },
+                            modifier = Modifier.background(JoyridePalette.Panel),
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Saved Routines & Memory", color = JoyridePalette.Ink) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenRoutines()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("API Key & Model Settings", color = JoyridePalette.Ink) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenSettings()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Permissions & Controls", color = JoyridePalette.Ink) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenAccessChecklist()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Add Widget to Home", color = JoyridePalette.Ink) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onPinWidget()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Add to Quick Settings", color = JoyridePalette.Ink) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onAddTile()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Replay setup", color = JoyridePalette.Ink) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onReplaySetup()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Centered responsive circular orb + cursor + Start/Stop
+            Column(
+                modifier = Modifier.padding(vertical = if (compactHeight) 12.dp else 0.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(orbSize)
+                        .scale(buttonScale)
+                        .clip(CircleShape)
+                        .clickable(
+                            enabled = live || !pendingStart,
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = onToggleSession,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val washColor = if (live) JoyridePalette.Green else JoyridePalette.Blue
+                        val alpha = if (live) 0.42f * livePulse else 0.34f
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(washColor.copy(alpha = alpha), Color(0x16459DFF), Color.Transparent),
+                                center = Offset(size.width / 2f, size.height / 2f),
+                                radius = size.minDimension / 2f,
+                            ),
+                        )
+                        drawCircle(
+                            color = Color(0x55ABDCFF),
+                            radius = size.minDimension / 2f - 2.dp.toPx(),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.5.dp.toPx()),
+                        )
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.cursor_pointer),
+                            contentDescription = null,
+                            modifier = Modifier.size(cursorSize),
+                        )
+                        Spacer(Modifier.height((orbSize * 0.05f).coerceAtLeast(6.dp)))
+                        Text(
+                            text = if (live) "Stop" else "Start",
+                            color = Color.White,
+                            fontSize = orbLabelSize,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.3).sp,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(if (compactHeight) 12.dp else 18.dp))
+
+                if (offerWidgetPin && statusMessage.isBlank()) {
+                    Text(
+                        text = "Add Widget to Home",
+                        color = JoyridePalette.BlueSoft,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(onClick = onPinWidget)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                } else if (statusMessage.isNotBlank()) {
+                    Text(
+                        text = statusMessage,
+                        color = JoyridePalette.Muted,
+                        fontSize = 15.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+            }
+
+            // Bottom readiness chips & model summary
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StatusPill(
+                        label = if (hasApiKey) "Gemini Key" else "No API Key",
+                        ok = hasApiKey,
+                        onClick = onOpenSettings,
+                    )
+                    StatusPill(
+                        label = if (controlsReady) "Controls Ready" else "Controls Off",
+                        ok = controlsReady,
+                        onClick = onOpenAccessChecklist,
+                    )
+                    StatusPill(
+                        label = if (micGranted) "Mic Ready" else "Mic Needed",
+                        ok = micGranted,
+                        onClick = onOpenAccessChecklist,
+                    )
+                    StatusPill(
+                        label = "Routines ($routineCount)",
+                        ok = true,
+                        onClick = onOpenRoutines,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "Model: $modelId",
+                    color = JoyridePalette.Muted,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
                 )
             }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "Model: $modelId",
-                color = JoyridePalette.Muted,
-                fontSize = 12.sp,
-                textAlign = TextAlign.Center,
-            )
         }
     }
 }

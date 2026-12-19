@@ -5,12 +5,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -68,13 +70,23 @@ fun RoutinesScreen(
         cursorColor = JoyridePalette.Blue,
     )
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(JoyridePalette.Background)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 16.dp),
+            .background(JoyridePalette.Background),
     ) {
+        val horizontalPad = when {
+            maxWidth < 360.dp -> 16.dp
+            maxWidth >= 600.dp -> 32.dp
+            else -> 24.dp
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = horizontalPad, vertical = 16.dp),
+        ) {
         IconButton(onClick = onBack, modifier = Modifier.size(44.dp)) {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -300,5 +312,6 @@ fun RoutinesScreen(
             Text("Save Memory", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(20.dp))
+    }
     }
 }
