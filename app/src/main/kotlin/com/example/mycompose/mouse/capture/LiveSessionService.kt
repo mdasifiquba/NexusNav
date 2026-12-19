@@ -18,6 +18,7 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.example.mycompose.mouse.R
 import com.example.mycompose.mouse.accessibility.ControlAccessibilityService
@@ -66,6 +67,18 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
     private var userSpeaking = false
     private var previousAudioMode: Int? = null
     private var screenReceiverRegistered = false
+
+    private val delayedThinkingRunnable = Runnable {
+        if (activeInstance === this && !userSpeaking && liveClient?.isReady() == true) {
+            overlayManager?.onPhaseStatus("Thinking…", active = true)
+        }
+    }
+
+    private val resetProcessingRunnable = Runnable {
+        if (activeInstance === this && !userSpeaking && liveClient?.isReady() == true) {
+            overlayManager?.onPhaseStatus(getString(R.string.listening), active = true)
+        }
+    }
 
     private val timeoutRunnable = Runnable {
         endSession(getString(R.string.session_timeout), timedOut = true)
@@ -128,10 +141,19 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
 
             val overlays = OverlayManager(ax, keyStore.getCursorConfig())
             overlayManager = overlays
-            gestureExecutor = GestureExecutor(ax, ax.windowTracker, safetyGuard, overlays, uiTreeExtractor)
+            val executor = GestureExecutor(ax, ax.windowTracker, safetyGuard, overlays, uiTreeExtractor)
+            gestureExecutor = executor
+            toolExecutor.execute { executor.warmAppCache() }
             configureCommunicationAudio()
             audioPlayer = AudioPlayer(
-                onPlaybackStateChanged = { playing -> overlayManager?.onAiSpeaking(playing) },
+                onPlaybackStateChanged = { playing ->
+                    overlayManager?.onAiSpeaking(playing)
+                    if (playing) {
+                        main.removeCallbacks(delayedThinkingRunnable)
+                        main.removeCallbacks(resetProcessingRunnable)
+                        overlayManager?.onPhaseStatus("Speaking…", active = true)
+                    }
+                },
             )
 
             // Immediately leave the setup UI so we capture the user's actual home/target screen.
@@ -168,7 +190,7 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
                 initialWidth = bounds.width(),
                 initialHeight = bounds.height(),
                 densityDpi = resources.configuration.densityDpi,
-                isUserSpeaking = { userSpeaking },
+                isUserSpeaking = { false },
                 onFrame = { jpegBase64, _, _ ->
                     handleCapturedFrame(jpegBase64)
                 },
@@ -183,7 +205,14 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
                     userSpeaking = speaking
                     overlayManager?.onVoiceActivity(speaking)
                     if (liveClient?.isReady() == true) {
-                        overlayManager?.onPhaseStatus(if (speaking) "Hearing…" else "Processing…", active = true)
+                        main.removeCallbacks(delayedThinkingRunnable)
+                        main.removeCallbacks(resetProcessingRunnable)
+                        if (speaking) {
+                            overlayManager?.onPhaseStatus("Hearing…", active = true)
+                        } else {
+                            main.postDelayed(delayedThinkingRunnable, 420L)
+                            main.postDelayed(resetProcessingRunnable, 2_800L)
+                        }
                     }
                 },
                 onVoiceLevel = { level -> overlayManager?.onVoiceLevel(level) },
@@ -269,6 +298,8 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
         }
 
         override fun onOutputTranscription(text: String) {
+            main.removeCallbacks(delayedThinkingRunnable)
+            main.removeCallbacks(resetProcessingRunnable)
             synchronized(outputCaptionBuffer) {
                 if (outputTurnFinished) {
                     outputCaptionBuffer.setLength(0)
@@ -284,6 +315,8 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
         }
 
         override fun onInterrupted() {
+            main.removeCallbacks(delayedThinkingRunnable)
+            main.removeCallbacks(resetProcessingRunnable)
             audioPlayer?.flushOnInterrupt()
             synchronized(outputCaptionBuffer) {
                 outputCaptionBuffer.setLength(0)
@@ -292,15 +325,20 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
             synchronized(inputCaptionBuffer) { inputCaptionBuffer.setLength(0) }
             overlayManager?.onAiSpeaking(false)
             overlayManager?.clearCaption()
+            overlayManager?.onPhaseStatus(getString(R.string.listening), active = true)
         }
 
         override fun onTurnComplete() {
+            main.removeCallbacks(delayedThinkingRunnable)
+            main.removeCallbacks(resetProcessingRunnable)
             synchronized(outputCaptionBuffer) { outputTurnFinished = true }
             synchronized(inputCaptionBuffer) { inputCaptionBuffer.setLength(0) }
             overlayManager?.onPhaseStatus(getString(R.string.listening), active = true)
         }
 
         override fun onToolCalls(calls: List<GeminiLiveProtocol.ToolCallRequest>) {
+            main.removeCallbacks(delayedThinkingRunnable)
+            main.removeCallbacks(resetProcessingRunnable)
             overlayManager?.onPhaseStatus("Working…", active = true)
             toolExecutor.execute {
                 processToolCallsSequentially(calls)
@@ -400,7 +438,7 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
             }
 
             if (result.success) {
-                screenCapturer?.requestImmediateFrame(delayMs = 260L)
+                screenCapturer?.requestImmediateFrame(delayMs = 50L)
             }
 
             val shouldIncludeElements = executor != null &&
@@ -408,18 +446,13 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
                 action !is GeminiLiveProtocol.ValidatedAction.ReadScreenText &&
                 action !is GeminiLiveProtocol.ValidatedAction.OpenApp &&
                 action !is GeminiLiveProtocol.ValidatedAction.GoogleSearch &&
+                action !is GeminiLiveProtocol.ValidatedAction.Scroll &&
+                action !is GeminiLiveProtocol.ValidatedAction.StartAutoScroll &&
+                action !is GeminiLiveProtocol.ValidatedAction.StopAutoScroll &&
                 action !is GeminiLiveProtocol.ValidatedAction.DrawAnnotation &&
                 action !is GeminiLiveProtocol.ValidatedAction.ClearAnnotations
 
             val uiSummary = if (shouldIncludeElements && result.success) {
-                if (action is GeminiLiveProtocol.ValidatedAction.Tap ||
-                    action is GeminiLiveProtocol.ValidatedAction.TapElement ||
-                    action is GeminiLiveProtocol.ValidatedAction.FindAndTap ||
-                    action is GeminiLiveProtocol.ValidatedAction.Scroll ||
-                    action is GeminiLiveProtocol.ValidatedAction.PressKey
-                ) {
-                    runCatching { Thread.sleep(80L) }
-                }
                 val snapLatch = java.util.concurrent.CountDownLatch(1)
                 var summary: String? = null
                 main.post {
@@ -453,6 +486,7 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
 
     override fun onUserTouchInteraction() {
         safetyGuard.onUserTouch()
+        gestureExecutor?.stopAutoScroll()
         overlayManager?.onUserTouchInterrupted()
         screenCapturer?.requestImmediateFrame()
     }
@@ -472,9 +506,6 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
         )
         if (targetChanged || resized) {
             overlayManager?.onTargetChanged(target != null)
-            if (target != null) {
-                uiTreeExtractor.capture(ax, safetyGuard.screenWidth, safetyGuard.screenHeight)
-            }
             screenCapturer?.requestImmediateFrame()
         }
     }
@@ -516,6 +547,7 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
             overlays.showEndPill(reason)
         }
         overlays?.close()
+        gestureExecutor?.stopAutoScroll()
         gestureExecutor = null
         safetyGuard.reset()
         toolExecutor.shutdownNow()

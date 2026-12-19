@@ -35,7 +35,7 @@ object GeminiLiveProtocol {
         val savedRoutinesSummary: String = "",
         val memoryNotes: String = "",
         val activeRoutinePrompt: String = "",
-        val vadIgnoreRoomNoise: Boolean = true,
+        val vadIgnoreRoomNoise: Boolean = false,
     )
 
     data class ToolCallRequest(
@@ -69,6 +69,8 @@ object GeminiLiveProtocol {
         ) : ValidatedAction()
 
         data class Scroll(val direction: String, val distanceRatio: Double, val generation: Long?) : ValidatedAction()
+        data class StartAutoScroll(val direction: String, val speed: String) : ValidatedAction()
+        data object StopAutoScroll : ValidatedAction()
         data class TypeText(
             val text: String,
             val submit: Boolean,
@@ -112,18 +114,28 @@ object GeminiLiveProtocol {
     ): String {
         val base = buildString {
             append(
-                "You are NexusNav, a fast, accurate Android voice & screen assistant. " +
+                "You are NexusNav, an ultra-fast, accurate Android voice & screen assistant. " +
                     "Normalized coordinates are 0..1000. " +
+                    "SPEED RULE: Emit the tool call IMMEDIATELY with ZERO spoken preamble first; speak a brief 2–5 word confirmation ONLY AFTER receiving toolResponse. " +
                     "Execute requests in ONE step whenever possible: " +
                     "1) Use open_app(name) directly to launch apps. " +
                     "2) Use google_search(query) directly for Google searches, or type_text(..., submit=true) when an input box is focused. " +
                     "3) Use find_and_tap(text) or tap_element(index) from ui_elements directly—only call get_screen_elements or read_screen_text when needed. " +
-                    "4) Ask confirmation only before deleting data, sending messages, or payments. " +
-                    "5) Stop immediately on stale frames if the user touches the screen. " +
-                    "Reply in 3–8 words after acting.",
+                    "4) For continuous scrolling (e.g., 'continuous scroll', 'dheere dheere scroll karte jao', 'keep scrolling'), call start_auto_scroll(direction, speed) ONCE. Call stop_auto_scroll() when asked to stop. " +
+                    "5) Ask confirmation only before deleting data, sending messages, or payments. " +
+                    "6) Stop immediately on stale frames if the user touches the screen.",
             )
             if (languageHint.isNotBlank() && !languageHint.startsWith("Auto", ignoreCase = true)) {
-                append(" Preferred response language: ").append(languageHint.trim()).append('.')
+                append(
+                    "\nLANGUAGE RULE (STRICT): Always respond in natural ${languageHint.trim()}, " +
+                        "even when phone screen labels or tool responses are in English.",
+                )
+            } else {
+                append(
+                    "\nLANGUAGE RULE (STRICT): Always reply in the EXACT language the user just spoke. " +
+                        "If the user speaks Hindi or Hinglish, ALWAYS speak back in natural conversational Hindi/Hinglish—" +
+                        "never switch to English unless the user speaks English, even though screen UI and tool results are in English.",
+                )
             }
             if (memoryNotes.isNotBlank()) {
                 append("\nSaved user preferences/memory: ").append(memoryNotes.trim())
@@ -178,14 +190,15 @@ object GeminiLiveProtocol {
                 .put("disabled", false)
                 .put("startOfSpeechSensitivity", startSensitivity)
                 .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                .put("prefixPaddingMs", 40)
-                .put("silenceDurationMs", 150),
+                .put("prefixPaddingMs", 120)
+                .put("silenceDurationMs", 95),
         )
 
         val setup = JSONObject().apply {
             put("model", normalizeModelName(options.modelId))
             put("generationConfig", generationConfig)
             put("realtimeInputConfig", realtimeInputConfig)
+            put("inputAudioTranscription", JSONObject())
             put("outputAudioTranscription", JSONObject())
             put(
                 "systemInstruction",
@@ -312,11 +325,33 @@ object GeminiLiveProtocol {
         declarations.put(
             functionDecl(
                 name = "scroll",
-                description = "Scroll the current screen in a direction: up, down, left, or right.",
+                description = "Scroll the current screen once, or start continuous scrolling when continuous=true.",
                 properties = JSONObject()
                     .put("direction", stringProp("Scroll direction: up, down, left, or right"))
+                    .put("continuous", JSONObject().put("type", "BOOLEAN").put("description", "Set true to keep scrolling continuously until stopped"))
+                    .put("speed", stringProp("Speed when continuous=true: slow, medium, or fast"))
                     .put("generation", intProp("Optional frame generation counter")),
                 required = listOf("direction"),
+            ),
+        )
+
+        declarations.put(
+            functionDecl(
+                name = "start_auto_scroll",
+                description = "Start smooth continuous auto-scrolling on the screen (e.g., slow reading, Reels/Shorts, feeds) until the user touches the screen or stop_auto_scroll is called.",
+                properties = JSONObject()
+                    .put("direction", stringProp("Scroll direction: down, up, left, or right"))
+                    .put("speed", stringProp("Scroll speed: slow (default for reading), medium, or fast")),
+                required = listOf("direction"),
+            ),
+        )
+
+        declarations.put(
+            functionDecl(
+                name = "stop_auto_scroll",
+                description = "Stop ongoing continuous auto-scrolling immediately.",
+                properties = JSONObject(),
+                required = emptyList(),
             ),
         )
 
@@ -601,8 +636,26 @@ object GeminiLiveProtocol {
                 if (dir !in VALID_SCROLL_DIRECTIONS) {
                     return Result.failure(IllegalArgumentException("Invalid scroll direction: $dir"))
                 }
-                Result.success(ValidatedAction.Scroll(dir, 0.45, generation))
+                if (args.optBoolean("continuous", false)) {
+                    val speed = args.optString("speed", "slow").lowercase().trim()
+                        .takeIf { it in setOf("slow", "medium", "fast") } ?: "slow"
+                    Result.success(ValidatedAction.StartAutoScroll(dir, speed))
+                } else {
+                    Result.success(ValidatedAction.Scroll(dir, 0.45, generation))
+                }
             }
+
+            "start_auto_scroll" -> {
+                val dir = args.optString("direction", "down").lowercase().trim()
+                if (dir !in VALID_SCROLL_DIRECTIONS) {
+                    return Result.failure(IllegalArgumentException("Invalid auto-scroll direction: $dir"))
+                }
+                val speed = args.optString("speed", "slow").lowercase().trim()
+                    .takeIf { it in setOf("slow", "medium", "fast") } ?: "slow"
+                Result.success(ValidatedAction.StartAutoScroll(dir, speed))
+            }
+
+            "stop_auto_scroll" -> Result.success(ValidatedAction.StopAutoScroll)
 
             "type_text" -> {
                 if (!args.has("text")) {

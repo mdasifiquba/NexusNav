@@ -3,6 +3,7 @@ package com.example.mycompose.mouse.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -53,10 +54,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -65,7 +69,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mycompose.mouse.auth.ApiKeyStore
+import kotlinx.coroutines.delay
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 internal object JoyridePalette {
     val Background = Color(0xFF000000)
@@ -108,8 +116,10 @@ fun SettingsScreen(
     var cursorAnim by remember { mutableStateOf(initialCursorConfig.animation) }
     var cursorColor by remember { mutableStateOf(initialCursorConfig.color) }
     var cursorSize by remember { mutableStateOf(initialCursorConfig.size) }
+    var cursorSparkles by remember { mutableStateOf(initialCursorConfig.sparkles) }
     var cursorIdleSway by remember { mutableStateOf(initialCursorConfig.idleSway) }
     var cursorTapPulse by remember { mutableStateOf(initialCursorConfig.tapPulse) }
+    var cursorDynamicSize by remember { mutableStateOf(initialCursorConfig.dynamicSize) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     BoxWithConstraints(
@@ -254,6 +264,7 @@ fun SettingsScreen(
             listOf(
                 ApiKeyStore.DEFAULT_LANGUAGE,
                 "Hindi",
+                "Hinglish",
                 "English",
             ).forEach { lang ->
                 SelectableChip(
@@ -302,14 +313,14 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SelectableChip(
-                label = "Fast (Noise-Safe)",
-                selected = vadIgnoreNoise,
-                onClick = { vadIgnoreNoise = true },
-            )
-            SelectableChip(
-                label = "Sensitive (Quiet Room)",
+                label = "Instant (Ultra-Fast)",
                 selected = !vadIgnoreNoise,
                 onClick = { vadIgnoreNoise = false },
+            )
+            SelectableChip(
+                label = "Noise-Safe (Loud Room)",
+                selected = vadIgnoreNoise,
+                onClick = { vadIgnoreNoise = true },
             )
         }
 
@@ -325,7 +336,9 @@ fun SettingsScreen(
             animation = cursorAnim,
             color = cursorColor,
             size = cursorSize,
+            sparkles = cursorSparkles,
             tapPulse = cursorTapPulse,
+            dynamicSize = cursorDynamicSize,
         )
 
         Spacer(Modifier.height(12.dp))
@@ -395,6 +408,16 @@ fun SettingsScreen(
                 )
             }
             SelectableChip(
+                label = "Genie Stars",
+                selected = cursorSparkles,
+                onClick = { cursorSparkles = !cursorSparkles },
+            )
+            SelectableChip(
+                label = "Auto Size",
+                selected = cursorDynamicSize,
+                onClick = { cursorDynamicSize = !cursorDynamicSize },
+            )
+            SelectableChip(
                 label = "Idle Sway",
                 selected = cursorIdleSway,
                 onClick = { cursorIdleSway = !cursorIdleSway },
@@ -457,8 +480,10 @@ fun SettingsScreen(
                         animation = cursorAnim,
                         color = cursorColor,
                         size = cursorSize,
+                        sparkles = cursorSparkles,
                         idleSway = cursorIdleSway,
                         tapPulse = cursorTapPulse,
+                        dynamicSize = cursorDynamicSize,
                     ),
                 )
             },
@@ -487,16 +512,35 @@ private fun CursorPreviewStage(
     animation: ApiKeyStore.CursorAnimation,
     color: ApiKeyStore.CursorColor,
     size: ApiKeyStore.CursorSize,
+    sparkles: Boolean,
     tapPulse: Boolean,
+    dynamicSize: Boolean,
 ) {
     var target by remember { mutableStateOf(Offset(140f, 84f)) }
     var tapCounter by remember { mutableIntStateOf(0) }
     val pulseProgress = remember { Animatable(1f) }
+    val blinkAnim = remember { Animatable(0f) }
+    var isEnlarged by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(2300L)
+            blinkAnim.snapTo(0f)
+            blinkAnim.animateTo(1f, tween(60))
+            blinkAnim.animateTo(0f, tween(110))
+        }
+    }
 
     LaunchedEffect(tapCounter) {
-        if (tapCounter > 0 && tapPulse) {
-            pulseProgress.snapTo(0f)
-            pulseProgress.animateTo(1f, tween(360))
+        if (tapCounter > 0) {
+            isEnlarged = true
+            if (tapPulse) {
+                pulseProgress.snapTo(0f)
+                pulseProgress.animateTo(1f, tween(340))
+            } else {
+                delay(340L)
+            }
+            isEnlarged = false
         }
     }
 
@@ -507,17 +551,32 @@ private fun CursorPreviewStage(
                 dampingRatio = Spring.DampingRatioMediumBouncy,
                 stiffness = Spring.StiffnessMediumLow,
             )
-            ApiKeyStore.CursorAnimation.SNAPPY -> tween(90, easing = FastOutSlowInEasing)
-            ApiKeyStore.CursorAnimation.TRAIL -> tween(220, easing = FastOutSlowInEasing)
+            ApiKeyStore.CursorAnimation.SNAPPY -> tween(85, easing = FastOutSlowInEasing)
+            ApiKeyStore.CursorAnimation.GENIE_SPARKLES,
+            ApiKeyStore.CursorAnimation.TRAIL,
             ApiKeyStore.CursorAnimation.GLIDE -> tween(220, easing = FastOutSlowInEasing)
         },
         label = "previewCursor",
     )
 
+    val moving = animatedOffset != target
+    val scaleFactor by animateFloatAsState(
+        targetValue = when {
+            !dynamicSize -> 1f
+            isEnlarged && !moving -> 1.18f
+            else -> 0.78f
+        },
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "previewScale",
+    )
+
+    val sparklesActive = sparkles || animation == ApiKeyStore.CursorAnimation.GENIE_SPARKLES
+    val showTrail = sparklesActive || animation == ApiKeyStore.CursorAnimation.TRAIL || animation == ApiKeyStore.CursorAnimation.SPRING
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(112.dp)
+            .height(118.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(JoyridePalette.Surface)
             .border(1.dp, JoyridePalette.SurfaceBorder, RoundedCornerShape(18.dp))
@@ -549,24 +608,76 @@ private fun CursorPreviewStage(
             }
         }
 
-        if (animation == ApiKeyStore.CursorAnimation.TRAIL && animatedOffset != target) {
+        if (showTrail && (animatedOffset != target || (tapPulse && pulseProgress.value < 1f))) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                for (i in 1..4) {
-                    val t = i / 5f
-                    val trailPos = Offset(
-                        x = animatedOffset.x + (target.x - animatedOffset.x) * (1f - t),
-                        y = animatedOffset.y + (target.y - animatedOffset.y) * (1f - t),
-                    )
-                    drawCircle(
-                        color = Color(color.argb).copy(alpha = (1f - t) * 0.45f),
-                        radius = (6 - i).dp.toPx(),
-                        center = trailPos,
-                    )
+                val moving = animatedOffset != target
+                val starColors = listOf(
+                    Color(0xFFFFE57F),
+                    Color(0xFF64F4FF),
+                    Color(0xFFFF8A3D),
+                    Color.White,
+                    Color(color.argb),
+                )
+                for (i in 1..12) {
+                    val t = i / 13f
+                    val trailPos = if (moving) {
+                        Offset(
+                            x = animatedOffset.x + (target.x - animatedOffset.x) * (1f - t) + sin(i * 1.9f) * 8.dp.toPx(),
+                            y = animatedOffset.y + (target.y - animatedOffset.y) * (1f - t) + cos(i * 2.1f) * 8.dp.toPx(),
+                        )
+                    } else {
+                        val p = pulseProgress.value
+                        val angle = (2.0 * PI * i / 12.0)
+                        Offset(
+                            x = target.x + (cos(angle) * (10 + 24 * p)).toFloat(),
+                            y = target.y + (sin(angle) * (10 + 24 * p)).toFloat(),
+                        )
+                    }
+                    val alpha = (1f - t) * 0.9f
+                    val c = starColors[i % starColors.size].copy(alpha = alpha)
+                    if (sparklesActive && i % 3 == 1) {
+                        val r = (8.2f - i * 0.35f).coerceAtLeast(3.2f).dp.toPx()
+                        val inner = r * 0.28f
+                        val cx = trailPos.x
+                        val cy = trailPos.y
+                        val star = Path().apply {
+                            moveTo(cx, cy - r)
+                            lineTo(cx + inner, cy - inner)
+                            lineTo(cx + r, cy)
+                            lineTo(cx + inner, cy + inner)
+                            lineTo(cx, cy + r)
+                            lineTo(cx - inner, cy + inner)
+                            lineTo(cx - r, cy)
+                            lineTo(cx - inner, cy - inner)
+                            close()
+                        }
+                        rotate(degrees = i * 25f, pivot = trailPos) {
+                            drawPath(star, color = c)
+                        }
+                    } else if (sparklesActive && i % 3 == 2) {
+                        drawLine(
+                            color = c,
+                            start = trailPos,
+                            end = Offset(
+                                trailPos.x + cos(i * 1.4f) * 7.dp.toPx(),
+                                trailPos.y + sin(i * 1.4f) * 7.dp.toPx(),
+                            ),
+                            strokeWidth = 2.2.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    } else {
+                        drawCircle(
+                            color = c,
+                            radius = (5.0f - i * 0.25f).coerceAtLeast(1.8f).dp.toPx(),
+                            center = trailPos,
+                        )
+                    }
                 }
             }
         }
 
-        val cursorSizeDp = size.dp.dp
+        val cursorSizeDp = (size.dp * scaleFactor).dp
+        val blink = blinkAnim.value
         Canvas(
             modifier = Modifier
                 .offset {
@@ -599,8 +710,39 @@ private fun CursorPreviewStage(
                 color = if (fill == Color.White) Color(0xFF161522) else Color.White,
                 style = Stroke(width = 2.2f * sx, join = StrokeJoin.Round),
             )
-            drawCircle(Color(0xFF161522), radius = 2.1f * sx, center = Offset(14.3f * sx, 16.5f * sy))
-            drawCircle(Color(0xFF161522), radius = 2.1f * sx, center = Offset(21.3f * sx, 16.5f * sy))
+            val openness = (1f - blink).coerceIn(0f, 1f)
+            if (openness < 0.25f) {
+                drawLine(
+                    color = Color(0xFF161522),
+                    start = Offset(12.2f * sx, 16.5f * sy),
+                    end = Offset(16.2f * sx, 16.5f * sy),
+                    strokeWidth = 2.1f * sx,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = Color(0xFF161522),
+                    start = Offset(19.2f * sx, 16.5f * sy),
+                    end = Offset(23.2f * sx, 16.5f * sy),
+                    strokeWidth = 2.1f * sx,
+                    cap = StrokeCap.Round,
+                )
+            } else {
+                val h = (5.3f * openness) * sy
+                drawOval(
+                    color = Color(0xFF161522),
+                    topLeft = Offset(12.5f * sx, (16.5f * sy) - h / 2f),
+                    size = Size(3.6f * sx, h),
+                )
+                drawOval(
+                    color = Color(0xFF161522),
+                    topLeft = Offset(19.5f * sx, (16.5f * sy) - h / 2f),
+                    size = Size(3.6f * sx, h),
+                )
+                if (openness > 0.55f) {
+                    drawCircle(Color.White.copy(alpha = 0.9f), radius = 0.58f * sx, center = Offset(13.6f * sx, (16.5f * sy) - h * 0.2f))
+                    drawCircle(Color.White.copy(alpha = 0.9f), radius = 0.58f * sx, center = Offset(20.6f * sx, (16.5f * sy) - h * 0.2f))
+                }
+            }
         }
     }
 }

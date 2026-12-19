@@ -27,19 +27,21 @@ class GeminiLiveProtocolTest {
         val genConfig = setup.getJSONObject("generationConfig")
         assertEquals("AUDIO", genConfig.getJSONArray("responseModalities").getString(0))
         assertEquals(0, genConfig.getJSONObject("thinkingConfig").getInt("thinkingBudget"))
+        assertTrue(setup.has("inputAudioTranscription"))
         assertTrue(setup.has("outputAudioTranscription"))
         val vad = setup.getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection")
-        assertEquals("START_SENSITIVITY_LOW", vad.getString("startOfSpeechSensitivity"))
-        assertEquals(150, vad.getInt("silenceDurationMs"))
+        assertEquals("START_SENSITIVITY_HIGH", vad.getString("startOfSpeechSensitivity"))
+        assertEquals(95, vad.getInt("silenceDurationMs"))
+        assertEquals(120, vad.getInt("prefixPaddingMs"))
 
-        val sensitiveSetup = GeminiLiveProtocol.buildSetupMessage(
+        val noiseSafeSetup = GeminiLiveProtocol.buildSetupMessage(
             GeminiLiveProtocol.SetupOptions(
                 modelId = "gemini-2.5-flash-native-audio-preview-12-2025",
-                vadIgnoreRoomNoise = false,
+                vadIgnoreRoomNoise = true,
             ),
         ).getJSONObject("setup")
-        val sensitiveVad = sensitiveSetup.getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection")
-        assertEquals("START_SENSITIVITY_HIGH", sensitiveVad.getString("startOfSpeechSensitivity"))
+        val noiseSafeVad = noiseSafeSetup.getJSONObject("realtimeInputConfig").getJSONObject("automaticActivityDetection")
+        assertEquals("START_SENSITIVITY_LOW", noiseSafeVad.getString("startOfSpeechSensitivity"))
 
         val sysText = setup.getJSONObject("systemInstruction")
             .getJSONArray("parts")
@@ -49,6 +51,13 @@ class GeminiLiveProtocolTest {
         assertTrue(sysText.contains("Be concise"))
         assertTrue(sysText.contains("Morning Brief"))
         assertTrue(sysText.contains("Prefer Chrome"))
+
+        val autoLangSys = noiseSafeSetup.getJSONObject("systemInstruction")
+            .getJSONArray("parts")
+            .getJSONObject(0)
+            .getString("text")
+        assertTrue(autoLangSys.contains("EXACT language"))
+        assertTrue(autoLangSys.contains("Hindi"))
 
         val decls = setup.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations")
         val names = (0 until decls.length()).map { decls.getJSONObject(it).getString("name") }.toSet()
@@ -65,6 +74,8 @@ class GeminiLiveProtocolTest {
                     "long_press",
                     "swipe",
                     "scroll",
+                    "start_auto_scroll",
+                    "stop_auto_scroll",
                     "type_text",
                     "press_key",
                     "draw_annotation",

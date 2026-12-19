@@ -193,6 +193,6 @@ class GeminiLiveClient(
 
     companion object {
         private const val TAG = "MouseLiveClient"
-        private const val MAX_VIDEO_BACKLOG_BYTES = 24_000L
+        private const val MAX_VIDEO_BACKLOG_BYTES = 16_000L
     }
 }

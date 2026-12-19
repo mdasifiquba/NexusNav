@@ -35,10 +35,16 @@ class ControlAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         val bridge = sessionBridge ?: return
-        if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) {
-            bridge.onUserTouchInteraction()
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_TOUCH_INTERACTION_START -> {
+                bridge.onUserTouchInteraction()
+                bridge.onAccessibilityObserved()
+            }
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
+                bridge.onAccessibilityObserved()
+            }
         }
-        bridge.onAccessibilityObserved()
     }
 
     override fun onCreateInputMethod(): InputMethod = object : InputMethod(this) {

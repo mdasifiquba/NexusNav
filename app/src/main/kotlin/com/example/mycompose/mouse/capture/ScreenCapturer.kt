@@ -139,8 +139,6 @@ class ScreenCapturer(
             val now = SystemClock.elapsedRealtime()
             val forced = forceNextFrame
             if (!forced) {
-                // Prioritize upstream voice audio while the user is actively speaking.
-                if (isUserSpeaking()) return
                 if (now - lastSentAtMs < MIN_CHANGE_INTERVAL_MS) return
             }
 
@@ -194,8 +192,8 @@ class ScreenCapturer(
         val h = bmp.height
         val out = IntArray(GRID_COLS * GRID_ROWS)
         if (w <= 0 || h <= 0) return out
-        val topStart = (h * 0.14f).toInt()
-        val bottomEnd = (h * 0.92f).toInt().coerceAtLeast(topStart + 1)
+        val topStart = (h * 0.20f).toInt()
+        val bottomEnd = (h * 0.90f).toInt().coerceAtLeast(topStart + 1)
         val spanY = (bottomEnd - topStart).coerceAtLeast(1)
         var idx = 0
         for (ry in 0 until GRID_ROWS) {
@@ -243,10 +241,10 @@ class ScreenCapturer(
 
     companion object {
         private const val TAG = "MouseScreenCapturer"
-        private const val MAX_LONG_EDGE = 480
-        private const val MIN_CHANGE_INTERVAL_MS = 1200L
-        private const val HEARTBEAT_INTERVAL_MS = 6000L
-        private const val JPEG_QUALITY = 45
+        private const val MAX_LONG_EDGE = 384
+        private const val MIN_CHANGE_INTERVAL_MS = 350L
+        private const val HEARTBEAT_INTERVAL_MS = 4500L
+        private const val JPEG_QUALITY = 38
         private const val GRID_COLS = 8
         private const val GRID_ROWS = 8
         private const val LUMA_DELTA_THRESHOLD = 14

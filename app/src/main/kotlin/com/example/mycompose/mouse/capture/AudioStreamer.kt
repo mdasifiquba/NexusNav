@@ -12,8 +12,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 /**
- * Captures 16 kHz 16-bit mono PCM audio with hardware AcousticEchoCanceler only
- * (avoiding stacked NS/AGC DSP delay) and streams 40 ms chunks with throttled UI level callbacks.
+ * Captures 16 kHz 16-bit mono PCM audio using wideband VOICE_RECOGNITION first (crisp ASR gain
+ * at normal speaking distance without narrowband VoIP muffling), paired with hardware AEC when
+ * available and continuous unmodified PCM streaming so Gemini's server VAD hears every syllable.
  */
 class AudioStreamer(
     private val onAudioChunk: (pcmBase64: String) -> Unit,
@@ -59,20 +60,27 @@ class AudioStreamer(
         workerThread = Thread({
             val buffer = ByteArray(CHUNK_BYTES)
             var lastSpeaking = false
+            var lastSpeechAtMs = 0L
             var lastLevelUiAt = 0L
+
             while (running.get()) {
                 val read = audioRecord.read(buffer, 0, buffer.size)
                 if (read > 0) {
+                    val now = SystemClock.elapsedRealtime()
                     val encoded = Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP)
                     onAudioChunk(encoded)
+
                     val rms = computeRms(buffer, read)
-                    val now = SystemClock.elapsedRealtime()
+                    if (rms > VOICE_UI_RMS_THRESHOLD) {
+                        lastSpeechAtMs = now
+                    }
+                    val speaking = rms > VOICE_UI_RMS_THRESHOLD || (lastSpeaking && now - lastSpeechAtMs < UI_HOLD_MS)
+
                     if (now - lastLevelUiAt >= UI_LEVEL_INTERVAL_MS) {
                         lastLevelUiAt = now
-                        val normalizedLevel = ((rms - 120.0) / 1800.0).toFloat().coerceIn(0f, 1f)
+                        val normalizedLevel = ((rms - 100.0) / 1600.0).toFloat().coerceIn(0f, 1f)
                         onVoiceLevel(normalizedLevel)
                     }
-                    val speaking = rms > VOICE_RMS_THRESHOLD
                     if (speaking != lastSpeaking) {
                         lastSpeaking = speaking
                         onVoiceActivity(speaking)
@@ -91,8 +99,8 @@ class AudioStreamer(
     @SuppressLint("MissingPermission")
     private fun createRecorder(bufferSize: Int): AudioRecord? {
         for (source in listOf(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             MediaRecorder.AudioSource.MIC,
         )) {
             val candidate = runCatching {
@@ -147,7 +155,8 @@ class AudioStreamer(
         const val SAMPLE_RATE = 16_000
         // 20 ms per chunk at 16 kHz 16-bit mono = 640 bytes
         private const val CHUNK_BYTES = 640
+        private const val UI_HOLD_MS = 140L
         private const val UI_LEVEL_INTERVAL_MS = 65L
-        private const val VOICE_RMS_THRESHOLD = 220.0
+        private const val VOICE_UI_RMS_THRESHOLD = 160.0
     }
 }
