@@ -1,8 +1,8 @@
-# Mouse — Gemini Live Android Voice & Screen Assistant
+# NexusNav — Gemini Live Android Voice & Screen Assistant
 
 An open-source Android assistant (minSdk 33 / Android 13+, targetSdk 35) inspired by [fundotinc/joyride (v0.1.22)](https://github.com/fundotinc/joyride/releases/tag/v0.1.22), powered by the **Google Gemini Multimodal Live API (WebSocket)** using your own Gemini API key.
 
-Speak naturally in Hindi, English, or any supported language while Mouse sees your screen, draws helpful highlights, types, scrolls, taps, and pauses immediately whenever you touch your phone.
+Speak naturally in Hindi, English, or any supported language while **NexusNav** sees your screen, reads exact UI elements, launches apps, searches Google, taps, scrolls, types, draws helpful highlights, and pauses immediately whenever you touch your phone.
 
 ---
 
@@ -17,13 +17,15 @@ Speak naturally in Hindi, English, or any supported language while Mouse sees yo
 ## Key Features
 
 - **User-Supplied Gemini API Key (Encrypted)**: Stored locally using `AndroidKeyStore` AES-256-GCM (`ApiKeyStore`). Never hardcoded or logged.
-- **Configurable Live Model & Prompts**: Works with `gemini-2.5-flash-native-audio-preview-12-2025` (or custom Live model IDs), optional preferred language, custom system instructions, and auto-stop session timer (5–30 min).
+- **Accurate UI Element & App Control (`UiTreeExtractor` + `GestureExecutor`)**:
+  - `get_screen_elements` & `tap_element(index)`: Extracts exact bounding boxes and labels of visible interactive UI nodes so NexusNav taps the right button or file instead of guessing blind coordinates.
+  - `open_app(name)` & `google_search(query)`: Directly launches installed apps and opens Google searches reliably.
+  - Focus-aware `type_text(..., submit=true, element_index=...)` with `ACTION_IME_ENTER` fallback.
 - **Low-Latency Bidirectional Streaming**:
-  - Upstream: `16 kHz` mono PCM mic audio (`VOICE_COMMUNICATION` + `MODE_IN_COMMUNICATION` hardware AEC/AGC/NS, 20 ms chunks via `realtimeInput.audio`) and backpressure-guarded `512px` JPEG screen frames (`realtimeInput.video`).
+  - Upstream: `16 kHz` mono PCM mic audio (`VOICE_COMMUNICATION` + `MODE_IN_COMMUNICATION` hardware AEC/AGC/NS, 20 ms chunks via `realtimeInput.audio`) and backpressure-guarded `900px` JPEG screen frames (`realtimeInput.video`).
   - Downstream: `24 kHz` mono PCM audio playback (`USAGE_VOICE_COMMUNICATION`) with instant barge-in queue flush on `serverContent.interrupted`.
 - **Shared Human + AI Control (`SafetyGuard`)**:
-  - A monotonic `generation` counter increments on user touch (`TYPE_TOUCH_INTERACTION_START`), window/app focus changes, and screen rotation/resize.
-  - Any pending or stale tool call targeting an older frame is rejected automatically—so you always stay in control.
+  - A monotonic `generation` counter increments on user touch (`TYPE_TOUCH_INTERACTION_START`), window/app focus changes, and screen rotation/resize—cancelling stale AI actions immediately so you always stay in control.
   - Password and sensitive input fields are blocked.
 - **Non-Touchable Accessibility Overlays**:
   - Animated cursor pointer with tap pulse ring (`OverlayManager`).
@@ -38,7 +40,7 @@ Speak naturally in Hindi, English, or any supported language while Mouse sees yo
 ## Step-by-Step Installation & Setup
 
 ### 1. Download & Install the APK
-1. Go to the **[Releases](../../releases/latest)** page and download `mouse-v1.0.0-debug.apk`.
+1. Go to the **[Releases](../../releases/latest)** page and download the latest `nexusnav-v*-debug.apk`.
 2. Open the APK on your Android 13+ phone and allow **Install unknown apps** if prompted.
 
 ### 2. Get a Gemini API Key
@@ -46,19 +48,19 @@ Speak naturally in Hindi, English, or any supported language while Mouse sees yo
 2. Click **Create API key** and copy the key (`AIza...`).
 
 ### 3. First-Time Onboarding
-1. Open **Mouse** and tap **Next** on the Welcome screen.
+1. Open **NexusNav** and tap **Next** on the Welcome screen.
 2. Paste your **Gemini API Key**, choose a Live model (default `gemini-2.5-flash-native-audio-preview-12-2025`), and tap **Save & Continue**.
 3. On the **Controls & Permissions** checklist:
-   - Tap **Enable** next to **Mouse Controls (Accessibility)** and turn on **Use Mouse Controls**.
+   - Tap **Enable** next to **NexusNav Controls (Accessibility)** and turn on **Use NexusNav Controls**.
    - > **Android 13/14/15 Notes:**
-     > - If Android shows *"Restricted setting"*, open **Settings → Apps → Mouse → ⋮ (top-right) → Allow restricted settings**, then return to Accessibility and enable **Mouse Controls**.
-     > - If Android shows *"Cannot complete action during call"*, end any active voice/phone call first before toggling **Mouse Controls** in Accessibility.
+     > - If Android shows *"Restricted setting"*, open **Settings → Apps → NexusNav → ⋮ (top-right) → Allow restricted settings**, then return to Accessibility and enable **NexusNav Controls**.
+     > - If Android shows *"Cannot complete action during call"*, end any active voice/phone call first before toggling **NexusNav Controls** in Accessibility.
    - Tap **Allow** for **Microphone** and **Notifications**.
 4. On the Home screen, tap the glowing **Start** orb, accept the **Screen Sharing (`MediaProjection`)** prompt, and start talking!
 
 ### 4. Quick Settings Tile & Widget (Optional)
 - Open the **•••** menu on the Home screen and choose **Add to Quick Settings** or **Add Widget to Home**.
-- To stop a session anytime: tap the notification **Stop** button, tap the active Quick Settings tile, lock your screen, or ask Mouse to end the session.
+- To stop a session anytime: tap the notification **Stop** button, tap the active Quick Settings tile, lock your screen, or ask NexusNav to end the session.
 
 ---
 
@@ -83,9 +85,10 @@ app/src/main/kotlin/com/example/mycompose/mouse/
 │   └── LiveSessionService.kt # ForegroundService (mediaProjection|microphone)
 └── accessibility/
     ├── ControlAccessibilityService.kt
+    ├── UiTreeExtractor.kt    # Indexed interactive UI node extraction
     ├── WindowTracker.kt      # Focused window & password/system policy guard
     ├── SafetyGuard.kt        # Monotonic generation guard & coordinate mapper
-    ├── GestureExecutor.kt    # tap, long_press, swipe, scroll, type_text, press_key
+    ├── GestureExecutor.kt    # tap_element, open_app, google_search, tap, swipe, type
     └── OverlayManager.kt     # Cursor, tap pulse, ink annotations, Listening pill
 ```
 

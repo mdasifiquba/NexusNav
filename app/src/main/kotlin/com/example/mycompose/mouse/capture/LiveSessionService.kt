@@ -97,7 +97,7 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
             lastStatusMessageFlow.value = if (apiKey.isNullOrBlank()) {
                 "Add a Gemini API key first."
             } else {
-                "Screen sharing or Mouse Controls unavailable."
+                "Screen sharing or NexusNav Controls unavailable."
             }
             stopSelf()
             return START_NOT_STICKY
@@ -456,7 +456,7 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
     }
 
     override fun onAccessibilityDisconnected() {
-        main.post { endSession("Mouse Controls disconnected") }
+        main.post { endSession("NexusNav Controls disconnected") }
     }
 
     fun endSession(reason: String? = null, timedOut: Boolean = false) {

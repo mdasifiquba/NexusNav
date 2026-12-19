@@ -100,7 +100,7 @@ object GeminiLiveProtocol {
     fun buildDefaultSystemInstruction(customPrompt: String = "", languageHint: String = ""): String {
         val base = buildString {
             append(
-                "You are Mouse, an accurate Android voice & screen assistant. " +
+                "You are NexusNav, an accurate Android voice & screen assistant. " +
                     "You receive live screenshots and can inspect exact interactive UI elements with get_screen_elements. " +
                     "All coordinates use a normalized 0..1000 grid where (0,0) is top-left and (1000,1000) is bottom-right. " +
                     "Accuracy rules: " +

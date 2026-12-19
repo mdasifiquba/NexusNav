@@ -14,6 +14,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "mouse"
+rootProject.name = "NexusNav"
 
 include(":app")

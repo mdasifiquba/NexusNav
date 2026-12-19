@@ -362,7 +362,7 @@ class MainActivity : ComponentActivity() {
                 Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                     .putExtra(":settings:fragment_args_key", controlsComponent.flattenToString()),
             )
-            Toast.makeText(this, "Enable Mouse Controls in Accessibility.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Enable NexusNav Controls in Accessibility.", Toast.LENGTH_LONG).show()
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(this, "Open Accessibility in Android Settings.", Toast.LENGTH_LONG).show()
         }
@@ -482,7 +482,7 @@ private fun WelcomeScreen(onNext: () -> Unit) {
 
             Spacer(Modifier.height(28.dp))
             Text(
-                text = "Hi, I'm Mouse.",
+                text = "Hi, I'm NexusNav.",
                 color = JoyridePalette.Ink,
                 fontSize = 26.sp,
                 fontWeight = FontWeight.Medium,
@@ -559,7 +559,7 @@ private fun AccessChecklistScreen(
 
         Spacer(Modifier.height(22.dp))
         ChecklistCard(
-            title = "Mouse Controls (Accessibility)",
+            title = "NexusNav Controls (Accessibility)",
             subtitle = when {
                 controlsConnected -> "Connected and ready"
                 controlsEnabled -> "Enabled — binding service…"
