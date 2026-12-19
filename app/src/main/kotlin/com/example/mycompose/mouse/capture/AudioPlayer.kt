@@ -44,6 +44,7 @@ class AudioPlayer(
         )
         .setBufferSizeInBytes(minBuf)
         .setTransferMode(AudioTrack.MODE_STREAM)
+        .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
         .build()
 
     private val playbackLock = Any()

@@ -153,7 +153,7 @@ object GeminiLiveProtocol {
         val generationConfig = JSONObject().apply {
             put("responseModalities", JSONArray().put("AUDIO"))
             if (options.modelId.contains("2.5", ignoreCase = true)) {
-                put("thinkingConfig", JSONObject().put("thinkingBudget", 256))
+                put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
             }
             put(
                 "speechConfig",
@@ -173,8 +173,8 @@ object GeminiLiveProtocol {
                 .put("disabled", false)
                 .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                 .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                .put("prefixPaddingMs", 60)
-                .put("silenceDurationMs", 250),
+                .put("prefixPaddingMs", 40)
+                .put("silenceDurationMs", 200),
         )
 
         val setup = JSONObject().apply {

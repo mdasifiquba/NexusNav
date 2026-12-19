@@ -62,6 +62,8 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
     private val outputCaptionBuffer = StringBuilder()
     private val inputCaptionBuffer = StringBuilder()
     private var outputTurnFinished = false
+    @Volatile
+    private var userSpeaking = false
     private var previousAudioMode: Int? = null
     private var screenReceiverRegistered = false
 
@@ -165,6 +167,7 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
                 initialWidth = bounds.width(),
                 initialHeight = bounds.height(),
                 densityDpi = resources.configuration.densityDpi,
+                isUserSpeaking = { userSpeaking },
                 onFrame = { jpegBase64, _, _ ->
                     handleCapturedFrame(jpegBase64)
                 },
@@ -175,7 +178,10 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
 
             audioStreamer = AudioStreamer(
                 onAudioChunk = { pcmBase64 -> liveClient?.sendAudioChunk(pcmBase64) },
-                onVoiceActivity = { speaking -> overlayManager?.onVoiceActivity(speaking) },
+                onVoiceActivity = { speaking ->
+                    userSpeaking = speaking
+                    overlayManager?.onVoiceActivity(speaking)
+                },
                 onVoiceLevel = { level -> overlayManager?.onVoiceLevel(level) },
                 onError = { err -> main.post { endSession(err) } },
             ).also { it.start() }
@@ -388,7 +394,7 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
             }
 
             if (result.success) {
-                screenCapturer?.requestImmediateFrame(delayMs = 180L)
+                screenCapturer?.requestImmediateFrame(delayMs = 120L)
             }
 
             val shouldIncludeElements = executor != null &&
@@ -406,7 +412,7 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
                     action is GeminiLiveProtocol.ValidatedAction.Scroll ||
                     action is GeminiLiveProtocol.ValidatedAction.PressKey
                 ) {
-                    runCatching { Thread.sleep(220L) }
+                    runCatching { Thread.sleep(120L) }
                 }
                 val snapLatch = java.util.concurrent.CountDownLatch(1)
                 var summary: String? = null

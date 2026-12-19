@@ -3,6 +3,7 @@ package com.example.mycompose.mouse.capture
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -16,11 +17,12 @@ import android.util.Base64
 import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 /**
  * Captures downscaled JPEG screen frames from MediaProjection + VirtualDisplay + ImageReader.
- * Uses fast sampled pixel diffing to send frames immediately on UI changes without flooding
- * unchanged static frames, keeping Gemini Live responsive and low-bandwidth.
+ * Ignores the top animated overlay pill and tiny cursor sway so idle overlay animations never
+ * flood the WebSocket with redundant frames, and yields bandwidth while the user is speaking.
  */
 class ScreenCapturer(
     private val context: Context,
@@ -29,6 +31,7 @@ class ScreenCapturer(
     initialWidth: Int,
     initialHeight: Int,
     private val densityDpi: Int,
+    private val isUserSpeaking: () -> Boolean = { false },
     private val onFrame: (jpegBase64: String, width: Int, height: Int) -> Unit,
     private val onProjectionStopped: () -> Unit,
 ) : AutoCloseable {
@@ -52,7 +55,7 @@ class ScreenCapturer(
     private var forceNextFrame: Boolean = true
 
     private var lastSentAtMs: Long = 0L
-    private var lastFrameHash: Long = 0L
+    private var lastSamples: IntArray? = null
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -90,7 +93,7 @@ class ScreenCapturer(
             if (closed.get()) return@post
             captureWidth = w
             captureHeight = h
-            lastFrameHash = 0L
+            lastSamples = null
             forceNextFrame = true
             teardownDisplayAndReader()
             createSurface(w, h)
@@ -135,7 +138,11 @@ class ScreenCapturer(
             if (closed.get()) return
             val now = SystemClock.elapsedRealtime()
             val forced = forceNextFrame
-            if (!forced && now - lastSentAtMs < MIN_CHANGE_INTERVAL_MS) return
+            if (!forced) {
+                // Prioritize upstream voice audio while the user is actively speaking.
+                if (isUserSpeaking()) return
+                if (now - lastSentAtMs < MIN_CHANGE_INTERVAL_MS) return
+            }
 
             val plane = image.planes.firstOrNull() ?: return
             val buffer = plane.buffer
@@ -156,8 +163,8 @@ class ScreenCapturer(
                 rawBitmap
             }
 
-            val frameHash = sampleHash(cropped)
-            val changed = frameHash != lastFrameHash
+            val currentSamples = sampleGrid(cropped)
+            val changed = hasSignificantChange(lastSamples, currentSamples)
             val heartbeatDue = now - lastSentAtMs >= HEARTBEAT_INTERVAL_MS
             if (!forced && !changed && !heartbeatDue) {
                 cropped.recycle()
@@ -172,7 +179,7 @@ class ScreenCapturer(
 
             val encoded = Base64.encodeToString(jpegBuffer.toByteArray(), Base64.NO_WRAP)
             forceNextFrame = false
-            lastFrameHash = frameHash
+            lastSamples = currentSamples
             lastSentAtMs = now
             onFrame(encoded, w, h)
         } catch (e: RuntimeException) {
@@ -182,23 +189,37 @@ class ScreenCapturer(
         }
     }
 
-    private fun sampleHash(bmp: Bitmap): Long {
+    private fun sampleGrid(bmp: Bitmap): IntArray {
         val w = bmp.width
         val h = bmp.height
-        if (w <= 0 || h <= 0) return 0L
-        var hash = 1125899906842597L
-        val stepX = maxOf(1, w / 16)
-        val stepY = maxOf(1, h / 16)
-        var y = stepY / 2
-        while (y < h) {
-            var x = stepX / 2
-            while (x < w) {
-                hash = hash * 31L + bmp.getPixel(x, y).toLong()
-                x += stepX
+        val out = IntArray(GRID_COLS * GRID_ROWS)
+        if (w <= 0 || h <= 0) return out
+        val topStart = (h * 0.14f).toInt()
+        val bottomEnd = (h * 0.92f).toInt().coerceAtLeast(topStart + 1)
+        val spanY = (bottomEnd - topStart).coerceAtLeast(1)
+        var idx = 0
+        for (ry in 0 until GRID_ROWS) {
+            val y = (topStart + ((ry + 0.5f) / GRID_ROWS) * spanY).toInt().coerceIn(0, h - 1)
+            for (rx in 0 until GRID_COLS) {
+                val x = (((rx + 0.5f) / GRID_COLS) * w).toInt().coerceIn(0, w - 1)
+                val px = bmp.getPixel(x, y)
+                // Compute fast luma 0..255
+                out[idx++] = (Color.red(px) * 3 + Color.green(px) * 6 + Color.blue(px)) / 10
             }
-            y += stepY
         }
-        return hash
+        return out
+    }
+
+    private fun hasSignificantChange(prev: IntArray?, curr: IntArray): Boolean {
+        if (prev == null || prev.size != curr.size) return true
+        var changedPoints = 0
+        for (i in curr.indices) {
+            if (abs(curr[i] - prev[i]) > LUMA_DELTA_THRESHOLD) {
+                changedPoints++
+                if (changedPoints >= MIN_CHANGED_GRID_POINTS) return true
+            }
+        }
+        return false
     }
 
     private fun teardownDisplayAndReader() {
@@ -222,10 +243,15 @@ class ScreenCapturer(
 
     companion object {
         private const val TAG = "MouseScreenCapturer"
-        private const val MAX_LONG_EDGE = 900
-        private const val MIN_CHANGE_INTERVAL_MS = 500L
-        private const val HEARTBEAT_INTERVAL_MS = 3500L
-        private const val JPEG_QUALITY = 70
+        private const val MAX_LONG_EDGE = 720
+        private const val MIN_CHANGE_INTERVAL_MS = 1100L
+        private const val HEARTBEAT_INTERVAL_MS = 5000L
+        private const val JPEG_QUALITY = 58
+        private const val GRID_COLS = 8
+        private const val GRID_ROWS = 8
+        private const val LUMA_DELTA_THRESHOLD = 14
+        // Ignore 1-2 cells changed by small cursor idle sway
+        private const val MIN_CHANGED_GRID_POINTS = 4
 
         fun computeCaptureSize(screenWidth: Int, screenHeight: Int): Pair<Int, Int> {
             val w = screenWidth.coerceAtLeast(1)
