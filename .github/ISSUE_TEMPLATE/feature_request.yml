@@ -1,0 +1,12 @@
+name: Feature Request
+description: Suggest an enhancement or new device capability for NexusNav
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Feature Summary
+      description: Describe what you want NexusNav to do and why it helps.
+    validations:
+      required: true
