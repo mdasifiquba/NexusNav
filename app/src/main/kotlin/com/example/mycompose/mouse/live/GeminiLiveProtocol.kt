@@ -35,6 +35,7 @@ object GeminiLiveProtocol {
         val savedRoutinesSummary: String = "",
         val memoryNotes: String = "",
         val activeRoutinePrompt: String = "",
+        val vadIgnoreRoomNoise: Boolean = true,
     )
 
     data class ToolCallRequest(
@@ -166,11 +167,16 @@ object GeminiLiveProtocol {
             )
         }
 
+        val startSensitivity = if (options.vadIgnoreRoomNoise) {
+            "START_SENSITIVITY_LOW"
+        } else {
+            "START_SENSITIVITY_HIGH"
+        }
         val realtimeInputConfig = JSONObject().put(
             "automaticActivityDetection",
             JSONObject()
                 .put("disabled", false)
-                .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                .put("startOfSpeechSensitivity", startSensitivity)
                 .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
                 .put("prefixPaddingMs", 40)
                 .put("silenceDurationMs", 150),

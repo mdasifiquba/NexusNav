@@ -19,11 +19,42 @@ import javax.crypto.spec.GCMParameterSpec
  */
 class ApiKeyStore(context: Context) {
 
+    enum class CursorAnimation(val label: String) {
+        TRAIL("Comet Trail"),
+        SPRING("Spring Bounce"),
+        GLIDE("Smooth Glide"),
+        SNAPPY("Instant Snap"),
+    }
+
+    enum class CursorColor(val label: String, val argb: Int) {
+        BLUE("Nexus Blue", 0xFF459DFF.toInt()),
+        EMERALD("Emerald", 0xFF14BD79.toInt()),
+        VIOLET("Violet", 0xFF8E6BFF.toInt()),
+        CORAL("Coral", 0xFFFF4D6A.toInt()),
+        AMBER("Amber", 0xFFFFB020.toInt()),
+        WHITE("Pure White", 0xFFFFFFFF.toInt()),
+    }
+
+    enum class CursorSize(val label: String, val dp: Int) {
+        SMALL("Compact", 36),
+        MEDIUM("Standard", 44),
+        LARGE("Large", 56),
+    }
+
+    data class CursorConfig(
+        val animation: CursorAnimation = CursorAnimation.TRAIL,
+        val color: CursorColor = CursorColor.BLUE,
+        val size: CursorSize = CursorSize.MEDIUM,
+        val idleSway: Boolean = true,
+        val tapPulse: Boolean = true,
+    )
+
     data class LiveConfig(
         val modelId: String = DEFAULT_MODEL_ID,
         val systemPrompt: String = "",
         val language: String = DEFAULT_LANGUAGE,
         val maxSessionMinutes: Int = DEFAULT_MAX_SESSION_MINUTES,
+        val vadIgnoreRoomNoise: Boolean = true,
     )
 
     private val appContext = context.applicationContext
@@ -81,11 +112,13 @@ class ApiKeyStore(context: Context) {
             ?: DEFAULT_LANGUAGE
         val timeout = prefs.getInt(KEY_MAX_MINUTES, DEFAULT_MAX_SESSION_MINUTES)
             .coerceIn(MIN_SESSION_MINUTES, MAX_SESSION_MINUTES)
+        val vadIgnoreNoise = prefs.getBoolean(KEY_VAD_IGNORE_NOISE, true)
         return LiveConfig(
             modelId = model,
             systemPrompt = prompt,
             language = language,
             maxSessionMinutes = timeout,
+            vadIgnoreRoomNoise = vadIgnoreNoise,
         )
     }
 
@@ -98,6 +131,38 @@ class ApiKeyStore(context: Context) {
                 KEY_MAX_MINUTES,
                 config.maxSessionMinutes.coerceIn(MIN_SESSION_MINUTES, MAX_SESSION_MINUTES),
             )
+            .putBoolean(KEY_VAD_IGNORE_NOISE, config.vadIgnoreRoomNoise)
+            .apply()
+    }
+
+    fun getCursorConfig(): CursorConfig {
+        val anim = prefs.getString(KEY_CURSOR_ANIM, null)?.let {
+            runCatching { CursorAnimation.valueOf(it) }.getOrNull()
+        } ?: CursorAnimation.TRAIL
+        val color = prefs.getString(KEY_CURSOR_COLOR, null)?.let {
+            runCatching { CursorColor.valueOf(it) }.getOrNull()
+        } ?: CursorColor.BLUE
+        val size = prefs.getString(KEY_CURSOR_SIZE, null)?.let {
+            runCatching { CursorSize.valueOf(it) }.getOrNull()
+        } ?: CursorSize.MEDIUM
+        val sway = prefs.getBoolean(KEY_CURSOR_SWAY, true)
+        val pulse = prefs.getBoolean(KEY_CURSOR_PULSE, true)
+        return CursorConfig(
+            animation = anim,
+            color = color,
+            size = size,
+            idleSway = sway,
+            tapPulse = pulse,
+        )
+    }
+
+    fun saveCursorConfig(config: CursorConfig) {
+        prefs.edit()
+            .putString(KEY_CURSOR_ANIM, config.animation.name)
+            .putString(KEY_CURSOR_COLOR, config.color.name)
+            .putString(KEY_CURSOR_SIZE, config.size.name)
+            .putBoolean(KEY_CURSOR_SWAY, config.idleSway)
+            .putBoolean(KEY_CURSOR_PULSE, config.tapPulse)
             .apply()
     }
 
@@ -164,6 +229,12 @@ class ApiKeyStore(context: Context) {
         private const val KEY_SYSTEM_PROMPT = "live_system_prompt"
         private const val KEY_LANGUAGE = "live_language"
         private const val KEY_MAX_MINUTES = "live_max_minutes"
+        private const val KEY_VAD_IGNORE_NOISE = "live_vad_ignore_noise"
+        private const val KEY_CURSOR_ANIM = "cursor_anim"
+        private const val KEY_CURSOR_COLOR = "cursor_color"
+        private const val KEY_CURSOR_SIZE = "cursor_size"
+        private const val KEY_CURSOR_SWAY = "cursor_sway"
+        private const val KEY_CURSOR_PULSE = "cursor_pulse"
         private const val KEY_WELCOMED = "setup_welcomed"
         private const val KEY_SETUP_FINISHED = "setup_finished"
         private const val KEY_WIDGET_OFFERED = "widget_offered"

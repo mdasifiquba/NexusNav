@@ -48,7 +48,7 @@ Speak naturally in **Hindi, English, or any supported language** while NexusNav 
 ## Step-by-Step Installation & Setup
 
 ### 1. Download & Install the APK
-1. Open the **[Latest Release](https://github.com/mdasifiquba/NexusNav/releases/latest)** page and download `nexusnav-v1.3.0-debug.apk`.
+1. Open the **[Latest Release](https://github.com/mdasifiquba/NexusNav/releases/latest)** page and download `nexusnav-v1.4.0-debug.apk`.
 2. Tap the APK on your Android 13+ device and allow **Install unknown apps** if prompted.
 
 ### 2. Get a Free Gemini API Key

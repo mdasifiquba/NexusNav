@@ -188,6 +188,7 @@ class MainActivity : ComponentActivity() {
             val notifGranted = remember(refreshTick) { hasNotificationPermission() }
             val hasApiKey = remember(refreshTick, currentPage) { keyStore.hasApiKey() }
             val liveConfig = remember(refreshTick, currentPage) { keyStore.getLiveConfig() }
+            val cursorConfig = remember(refreshTick, currentPage) { keyStore.getCursorConfig() }
             val savedRoutines = remember(refreshTick, currentPage) { routineStore.listRoutines() }
             val memoryNotes = remember(refreshTick, currentPage) { routineStore.getMemoryNotes() }
 
@@ -224,6 +225,7 @@ class MainActivity : ComponentActivity() {
                             initialApiKeyPreview = keyStore.maskedKeyPreview(),
                             hasSavedKey = hasApiKey,
                             initialConfig = liveConfig,
+                            initialCursorConfig = cursorConfig,
                             showBackButton = true,
                             primaryLabel = "Save & Continue",
                             onBack = { currentPage = Page.WELCOME },
@@ -231,9 +233,10 @@ class MainActivity : ComponentActivity() {
                                 keyStore.clearApiKey()
                                 resumeTrigger++
                             },
-                            onSave = { newKey, config ->
+                            onSave = { newKey, config, cursor ->
                                 if (newKey != null) keyStore.saveApiKey(newKey)
                                 keyStore.saveLiveConfig(config)
+                                keyStore.saveCursorConfig(cursor)
                                 resumeTrigger++
                                 currentPage = if (keyStore.isSetupFinished()) Page.HOME else Page.ACCESS
                             },
@@ -305,6 +308,7 @@ class MainActivity : ComponentActivity() {
                             initialApiKeyPreview = keyStore.maskedKeyPreview(),
                             hasSavedKey = hasApiKey,
                             initialConfig = liveConfig,
+                            initialCursorConfig = cursorConfig,
                             showBackButton = true,
                             primaryLabel = "Save Settings",
                             onBack = { currentPage = Page.HOME },
@@ -312,9 +316,10 @@ class MainActivity : ComponentActivity() {
                                 keyStore.clearApiKey()
                                 resumeTrigger++
                             },
-                            onSave = { newKey, config ->
+                            onSave = { newKey, config, cursor ->
                                 if (newKey != null) keyStore.saveApiKey(newKey)
                                 keyStore.saveLiveConfig(config)
+                                keyStore.saveCursorConfig(cursor)
                                 resumeTrigger++
                                 localHintMessage = "Saved Gemini configuration."
                                 currentPage = Page.HOME

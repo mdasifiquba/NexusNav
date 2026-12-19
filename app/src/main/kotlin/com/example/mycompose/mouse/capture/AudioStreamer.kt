@@ -145,8 +145,8 @@ class AudioStreamer(
     companion object {
         private const val TAG = "MouseAudioStreamer"
         const val SAMPLE_RATE = 16_000
-        // 40 ms per chunk at 16 kHz 16-bit mono = 1280 bytes (25 msgs/sec)
-        private const val CHUNK_BYTES = 1280
+        // 20 ms per chunk at 16 kHz 16-bit mono = 640 bytes
+        private const val CHUNK_BYTES = 640
         private const val UI_LEVEL_INTERVAL_MS = 65L
         private const val VOICE_RMS_THRESHOLD = 220.0
     }

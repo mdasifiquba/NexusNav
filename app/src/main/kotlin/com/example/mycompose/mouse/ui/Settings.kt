@@ -1,8 +1,16 @@
 package com.example.mycompose.mouse.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateOffsetAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -15,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -34,6 +43,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -42,13 +52,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.mycompose.mouse.auth.ApiKeyStore
+import kotlin.math.roundToInt
 
 internal object JoyridePalette {
     val Background = Color(0xFF000000)
@@ -70,11 +87,16 @@ fun SettingsScreen(
     initialApiKeyPreview: String,
     hasSavedKey: Boolean,
     initialConfig: ApiKeyStore.LiveConfig,
+    initialCursorConfig: ApiKeyStore.CursorConfig,
     showBackButton: Boolean,
     primaryLabel: String,
     onBack: () -> Unit,
     onClearKey: () -> Unit,
-    onSave: (newApiKeyOrNull: String?, config: ApiKeyStore.LiveConfig) -> Unit,
+    onSave: (
+        newApiKeyOrNull: String?,
+        config: ApiKeyStore.LiveConfig,
+        cursorConfig: ApiKeyStore.CursorConfig,
+    ) -> Unit,
 ) {
     var apiKeyInput by remember { mutableStateOf("") }
     var keyVisible by remember { mutableStateOf(false) }
@@ -82,6 +104,12 @@ fun SettingsScreen(
     var systemPrompt by remember { mutableStateOf(initialConfig.systemPrompt) }
     var language by remember { mutableStateOf(initialConfig.language) }
     var maxMinutes by remember { mutableIntStateOf(initialConfig.maxSessionMinutes) }
+    var vadIgnoreNoise by remember { mutableStateOf(initialConfig.vadIgnoreRoomNoise) }
+    var cursorAnim by remember { mutableStateOf(initialCursorConfig.animation) }
+    var cursorColor by remember { mutableStateOf(initialCursorConfig.color) }
+    var cursorSize by remember { mutableStateOf(initialCursorConfig.size) }
+    var cursorIdleSway by remember { mutableStateOf(initialCursorConfig.idleSway) }
+    var cursorTapPulse by remember { mutableStateOf(initialCursorConfig.tapPulse) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     BoxWithConstraints(
@@ -263,6 +291,123 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(18.dp))
         Text(
+            text = "Voice Detection Speed",
+            color = JoyridePalette.Ink,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+        )
+        Spacer(Modifier.height(8.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SelectableChip(
+                label = "Fast (Noise-Safe)",
+                selected = vadIgnoreNoise,
+                onClick = { vadIgnoreNoise = true },
+            )
+            SelectableChip(
+                label = "Sensitive (Quiet Room)",
+                selected = !vadIgnoreNoise,
+                onClick = { vadIgnoreNoise = false },
+            )
+        }
+
+        Spacer(Modifier.height(22.dp))
+        Text(
+            text = "Cursor Pointer & Animation",
+            color = JoyridePalette.Ink,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(8.dp))
+        CursorPreviewStage(
+            animation = cursorAnim,
+            color = cursorColor,
+            size = cursorSize,
+            tapPulse = cursorTapPulse,
+        )
+
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = "Movement Style",
+            color = JoyridePalette.Muted,
+            fontSize = 13.sp,
+        )
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ApiKeyStore.CursorAnimation.entries.forEach { mode ->
+                SelectableChip(
+                    label = mode.label,
+                    selected = cursorAnim == mode,
+                    onClick = { cursorAnim = mode },
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = "Cursor Color",
+            color = JoyridePalette.Muted,
+            fontSize = 13.sp,
+        )
+        Spacer(Modifier.height(8.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ApiKeyStore.CursorColor.entries.forEach { swatch ->
+                val selected = cursorColor == swatch
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color(swatch.argb))
+                        .border(
+                            width = if (selected) 3.dp else 1.dp,
+                            color = if (selected) Color.White else JoyridePalette.SurfaceBorder,
+                            shape = CircleShape,
+                        )
+                        .clickable { cursorColor = swatch },
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = "Cursor Size & Effects",
+            color = JoyridePalette.Muted,
+            fontSize = 13.sp,
+        )
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ApiKeyStore.CursorSize.entries.forEach { sz ->
+                SelectableChip(
+                    label = sz.label,
+                    selected = cursorSize == sz,
+                    onClick = { cursorSize = sz },
+                )
+            }
+            SelectableChip(
+                label = "Idle Sway",
+                selected = cursorIdleSway,
+                onClick = { cursorIdleSway = !cursorIdleSway },
+            )
+            SelectableChip(
+                label = "Tap Ripple",
+                selected = cursorTapPulse,
+                onClick = { cursorTapPulse = !cursorTapPulse },
+            )
+        }
+
+        Spacer(Modifier.height(18.dp))
+        Text(
             text = "Auto-stop Session Timeout",
             color = JoyridePalette.Ink,
             fontSize = 14.sp,
@@ -306,6 +451,14 @@ fun SettingsScreen(
                         systemPrompt = systemPrompt.trim(),
                         language = language.trim().ifEmpty { ApiKeyStore.DEFAULT_LANGUAGE },
                         maxSessionMinutes = maxMinutes,
+                        vadIgnoreRoomNoise = vadIgnoreNoise,
+                    ),
+                    ApiKeyStore.CursorConfig(
+                        animation = cursorAnim,
+                        color = cursorColor,
+                        size = cursorSize,
+                        idleSway = cursorIdleSway,
+                        tapPulse = cursorTapPulse,
                     ),
                 )
             },
@@ -326,6 +479,129 @@ fun SettingsScreen(
         }
         Spacer(Modifier.height(20.dp))
     }
+    }
+}
+
+@Composable
+private fun CursorPreviewStage(
+    animation: ApiKeyStore.CursorAnimation,
+    color: ApiKeyStore.CursorColor,
+    size: ApiKeyStore.CursorSize,
+    tapPulse: Boolean,
+) {
+    var target by remember { mutableStateOf(Offset(140f, 84f)) }
+    var tapCounter by remember { mutableIntStateOf(0) }
+    val pulseProgress = remember { Animatable(1f) }
+
+    LaunchedEffect(tapCounter) {
+        if (tapCounter > 0 && tapPulse) {
+            pulseProgress.snapTo(0f)
+            pulseProgress.animateTo(1f, tween(360))
+        }
+    }
+
+    val animatedOffset by animateOffsetAsState(
+        targetValue = target,
+        animationSpec = when (animation) {
+            ApiKeyStore.CursorAnimation.SPRING -> spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            )
+            ApiKeyStore.CursorAnimation.SNAPPY -> tween(90, easing = FastOutSlowInEasing)
+            ApiKeyStore.CursorAnimation.TRAIL -> tween(220, easing = FastOutSlowInEasing)
+            ApiKeyStore.CursorAnimation.GLIDE -> tween(220, easing = FastOutSlowInEasing)
+        },
+        label = "previewCursor",
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(112.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(JoyridePalette.Surface)
+            .border(1.dp, JoyridePalette.SurfaceBorder, RoundedCornerShape(18.dp))
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    target = offset
+                    tapCounter++
+                }
+            },
+    ) {
+        Text(
+            text = "Tap anywhere here to preview cursor",
+            color = JoyridePalette.Muted,
+            fontSize = 12.sp,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(10.dp),
+        )
+
+        if (tapPulse && pulseProgress.value < 1f) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val p = pulseProgress.value
+                drawCircle(
+                    color = Color(color.argb).copy(alpha = (1f - p) * 0.7f),
+                    radius = (8 + 22 * p).dp.toPx(),
+                    center = target,
+                    style = Stroke(width = 2.5.dp.toPx()),
+                )
+            }
+        }
+
+        if (animation == ApiKeyStore.CursorAnimation.TRAIL && animatedOffset != target) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                for (i in 1..4) {
+                    val t = i / 5f
+                    val trailPos = Offset(
+                        x = animatedOffset.x + (target.x - animatedOffset.x) * (1f - t),
+                        y = animatedOffset.y + (target.y - animatedOffset.y) * (1f - t),
+                    )
+                    drawCircle(
+                        color = Color(color.argb).copy(alpha = (1f - t) * 0.45f),
+                        radius = (6 - i).dp.toPx(),
+                        center = trailPos,
+                    )
+                }
+            }
+        }
+
+        val cursorSizeDp = size.dp.dp
+        Canvas(
+            modifier = Modifier
+                .offset {
+                    val pivotPx = (4f / 44f) * cursorSizeDp.toPx()
+                    IntOffset(
+                        (animatedOffset.x - pivotPx).roundToInt(),
+                        (animatedOffset.y - pivotPx).roundToInt(),
+                    )
+                }
+                .size(cursorSizeDp),
+        ) {
+            val sx = this.size.width / 44f
+            val sy = this.size.height / 44f
+            val path = Path().apply {
+                moveTo(4.2f * sx, 9.2f * sy)
+                cubicTo(3.1f * sx, 4.6f * sy, 5.4f * sx, 2.6f * sy, 9.6f * sx, 3.7f * sy)
+                cubicTo(16.6f * sx, 5.5f * sy, 28.4f * sx, 9.8f * sy, 34.4f * sx, 12.8f * sy)
+                cubicTo(38.8f * sx, 15.0f * sy, 39.2f * sx, 19.8f * sy, 34.5f * sx, 21.5f * sy)
+                lineTo(26.2f * sx, 24.1f * sy)
+                cubicTo(24.3f * sx, 24.7f * sy, 23.4f * sx, 25.5f * sy, 22.6f * sx, 27.2f * sy)
+                lineTo(18.9f * sx, 35.6f * sy)
+                cubicTo(16.9f * sx, 39.9f * sy, 12.2f * sx, 40.3f * sy, 10.2f * sx, 35.4f * sy)
+                cubicTo(7.7f * sx, 29.1f * sy, 5.4f * sx, 17.2f * sy, 4.2f * sx, 9.2f * sy)
+                close()
+            }
+            val fill = Color(color.argb)
+            drawPath(path, color = fill)
+            drawPath(
+                path,
+                color = if (fill == Color.White) Color(0xFF161522) else Color.White,
+                style = Stroke(width = 2.2f * sx, join = StrokeJoin.Round),
+            )
+            drawCircle(Color(0xFF161522), radius = 2.1f * sx, center = Offset(14.3f * sx, 16.5f * sy))
+            drawCircle(Color(0xFF161522), radius = 2.1f * sx, center = Offset(21.3f * sx, 16.5f * sy))
+        }
     }
 }
 

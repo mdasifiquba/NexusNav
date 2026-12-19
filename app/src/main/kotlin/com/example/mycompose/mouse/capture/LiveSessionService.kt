@@ -126,7 +126,7 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
             safetyGuard.reset()
             safetyGuard.updateScreenSize(bounds.width(), bounds.height())
 
-            val overlays = OverlayManager(ax)
+            val overlays = OverlayManager(ax, keyStore.getCursorConfig())
             overlayManager = overlays
             gestureExecutor = GestureExecutor(ax, ax.windowTracker, safetyGuard, overlays, uiTreeExtractor)
             configureCommunicationAudio()
@@ -150,6 +150,7 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
                 savedRoutinesSummary = savedRoutinesText,
                 memoryNotes = routineStore.getMemoryNotes(),
                 activeRoutinePrompt = activeRoutinePrompt,
+                vadIgnoreRoomNoise = config.vadIgnoreRoomNoise,
             )
 
             val client = GeminiLiveClient(
@@ -181,6 +182,9 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
                 onVoiceActivity = { speaking ->
                     userSpeaking = speaking
                     overlayManager?.onVoiceActivity(speaking)
+                    if (liveClient?.isReady() == true) {
+                        overlayManager?.onPhaseStatus(if (speaking) "Hearing…" else "Processing…", active = true)
+                    }
                 },
                 onVoiceLevel = { level -> overlayManager?.onVoiceLevel(level) },
                 onError = { err -> main.post { endSession(err) } },
@@ -293,9 +297,11 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
         override fun onTurnComplete() {
             synchronized(outputCaptionBuffer) { outputTurnFinished = true }
             synchronized(inputCaptionBuffer) { inputCaptionBuffer.setLength(0) }
+            overlayManager?.onPhaseStatus(getString(R.string.listening), active = true)
         }
 
         override fun onToolCalls(calls: List<GeminiLiveProtocol.ToolCallRequest>) {
+            overlayManager?.onPhaseStatus("Working…", active = true)
             toolExecutor.execute {
                 processToolCallsSequentially(calls)
             }
