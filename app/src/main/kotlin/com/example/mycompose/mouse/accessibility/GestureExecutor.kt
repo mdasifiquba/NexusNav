@@ -35,9 +35,9 @@ class GestureExecutor(
         val message: String,
     )
 
-    fun captureUiSummary(): String {
+    fun captureUiSummary(maxItems: Int = 22): String {
         val snapshot = uiTreeExtractor.capture(service, safetyGuard.screenWidth, safetyGuard.screenHeight)
-        return snapshot.toCompactSummary()
+        return snapshot.toCompactSummary(maxItems = maxItems)
     }
 
     fun execute(

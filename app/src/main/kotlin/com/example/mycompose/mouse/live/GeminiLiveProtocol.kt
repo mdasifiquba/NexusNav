@@ -111,16 +111,15 @@ object GeminiLiveProtocol {
     ): String {
         val base = buildString {
             append(
-                "You are NexusNav, an accurate Android voice & screen assistant. " +
-                    "You receive live screenshots and can inspect exact interactive UI elements with get_screen_elements or read full screen text with read_screen_text. " +
-                    "All coordinates use a normalized 0..1000 grid where (0,0) is top-left and (1000,1000) is bottom-right. " +
-                    "Accuracy rules: " +
-                    "1) To open an app, call open_app(name) directly instead of guessing app icons. " +
-                    "2) To search Google, call google_search(query) directly, OR if already inside a search bar call type_text(text, submit=true, element_index=...). " +
-                    "3) To open a specific file, setting, or item by name, prefer find_and_tap(text) (which auto-scrolls if needed) or get_screen_elements + tap_element(index) so you never tap the wrong item. " +
-                    "4) Ask for explicit verbal confirmation before sensitive actions such as deleting data, sending messages, or making payments. " +
-                    "5) The user always retains physical control: if the user touches the screen or switches apps, stop acting on stale frames. " +
-                    "Keep spoken replies concise and confirm what you actually see on screen.",
+                "You are NexusNav, a fast, accurate Android voice & screen assistant. " +
+                    "Normalized coordinates are 0..1000. " +
+                    "Execute requests in ONE step whenever possible: " +
+                    "1) Use open_app(name) directly to launch apps. " +
+                    "2) Use google_search(query) directly for Google searches, or type_text(..., submit=true) when an input box is focused. " +
+                    "3) Use find_and_tap(text) or tap_element(index) from ui_elements directly—only call get_screen_elements or read_screen_text when needed. " +
+                    "4) Ask confirmation only before deleting data, sending messages, or payments. " +
+                    "5) Stop immediately on stale frames if the user touches the screen. " +
+                    "Reply in 3–8 words after acting.",
             )
             if (languageHint.isNotBlank() && !languageHint.startsWith("Auto", ignoreCase = true)) {
                 append(" Preferred response language: ").append(languageHint.trim()).append('.')
@@ -174,14 +173,13 @@ object GeminiLiveProtocol {
                 .put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                 .put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
                 .put("prefixPaddingMs", 40)
-                .put("silenceDurationMs", 200),
+                .put("silenceDurationMs", 150),
         )
 
         val setup = JSONObject().apply {
             put("model", normalizeModelName(options.modelId))
             put("generationConfig", generationConfig)
             put("realtimeInputConfig", realtimeInputConfig)
-            put("inputAudioTranscription", JSONObject())
             put("outputAudioTranscription", JSONObject())
             put(
                 "systemInstruction",

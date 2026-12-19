@@ -243,10 +243,10 @@ class ScreenCapturer(
 
     companion object {
         private const val TAG = "MouseScreenCapturer"
-        private const val MAX_LONG_EDGE = 720
-        private const val MIN_CHANGE_INTERVAL_MS = 1100L
-        private const val HEARTBEAT_INTERVAL_MS = 5000L
-        private const val JPEG_QUALITY = 58
+        private const val MAX_LONG_EDGE = 576
+        private const val MIN_CHANGE_INTERVAL_MS = 1200L
+        private const val HEARTBEAT_INTERVAL_MS = 6000L
+        private const val JPEG_QUALITY = 50
         private const val GRID_COLS = 8
         private const val GRID_ROWS = 8
         private const val LUMA_DELTA_THRESHOLD = 14

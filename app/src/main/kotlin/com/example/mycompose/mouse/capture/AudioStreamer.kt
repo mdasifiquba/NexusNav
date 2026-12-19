@@ -5,16 +5,15 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.AutomaticGainControl
-import android.media.audiofx.NoiseSuppressor
+import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 /**
- * Captures 16 kHz 16-bit mono PCM audio using VOICE_RECOGNITION for clear pickup,
- * with AGC/NS/AEC enabled when available, and emits low-latency 30 ms base64 chunks.
+ * Captures 16 kHz 16-bit mono PCM audio with hardware AcousticEchoCanceler only
+ * (avoiding stacked NS/AGC DSP delay) and streams 40 ms chunks with throttled UI level callbacks.
  */
 class AudioStreamer(
     private val onAudioChunk: (pcmBase64: String) -> Unit,
@@ -27,8 +26,6 @@ class AudioStreamer(
     private var workerThread: Thread? = null
     private var recorder: AudioRecord? = null
     private var aec: AcousticEchoCanceler? = null
-    private var agc: AutomaticGainControl? = null
-    private var ns: NoiseSuppressor? = null
 
     @SuppressLint("MissingPermission")
     fun start() {
@@ -38,7 +35,7 @@ class AudioStreamer(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
-        ).coerceAtLeast(CHUNK_BYTES * 4)
+        ).coerceAtLeast(CHUNK_BYTES * 3)
 
         val audioRecord = createRecorder(minBuf)
         if (audioRecord == null) {
@@ -47,28 +44,11 @@ class AudioStreamer(
             return
         }
 
-        val sessionId = audioRecord.audioSessionId
         if (AcousticEchoCanceler.isAvailable()) {
             runCatching {
-                AcousticEchoCanceler.create(sessionId)?.apply {
+                AcousticEchoCanceler.create(audioRecord.audioSessionId)?.apply {
                     enabled = true
                     aec = this
-                }
-            }
-        }
-        if (AutomaticGainControl.isAvailable()) {
-            runCatching {
-                AutomaticGainControl.create(sessionId)?.apply {
-                    enabled = true
-                    agc = this
-                }
-            }
-        }
-        if (NoiseSuppressor.isAvailable()) {
-            runCatching {
-                NoiseSuppressor.create(sessionId)?.apply {
-                    enabled = true
-                    ns = this
                 }
             }
         }
@@ -79,14 +59,19 @@ class AudioStreamer(
         workerThread = Thread({
             val buffer = ByteArray(CHUNK_BYTES)
             var lastSpeaking = false
+            var lastLevelUiAt = 0L
             while (running.get()) {
                 val read = audioRecord.read(buffer, 0, buffer.size)
                 if (read > 0) {
                     val encoded = Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP)
                     onAudioChunk(encoded)
                     val rms = computeRms(buffer, read)
-                    val normalizedLevel = ((rms - 120.0) / 1800.0).toFloat().coerceIn(0f, 1f)
-                    onVoiceLevel(normalizedLevel)
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastLevelUiAt >= UI_LEVEL_INTERVAL_MS) {
+                        lastLevelUiAt = now
+                        val normalizedLevel = ((rms - 120.0) / 1800.0).toFloat().coerceIn(0f, 1f)
+                        onVoiceLevel(normalizedLevel)
+                    }
                     val speaking = rms > VOICE_RMS_THRESHOLD
                     if (speaking != lastSpeaking) {
                         lastSpeaking = speaking
@@ -151,10 +136,6 @@ class AudioStreamer(
         runCatching { recorder?.stop() }
         runCatching { workerThread?.join(300) }
         workerThread = null
-        runCatching { ns?.release() }
-        ns = null
-        runCatching { agc?.release() }
-        agc = null
         runCatching { aec?.release() }
         aec = null
         runCatching { recorder?.release() }
@@ -164,8 +145,9 @@ class AudioStreamer(
     companion object {
         private const val TAG = "MouseAudioStreamer"
         const val SAMPLE_RATE = 16_000
-        // 20 ms per chunk at 16 kHz 16-bit mono = 640 bytes for real-time VoIP responsiveness
-        private const val CHUNK_BYTES = 640
-        private const val VOICE_RMS_THRESHOLD = 240.0
+        // 40 ms per chunk at 16 kHz 16-bit mono = 1280 bytes (25 msgs/sec)
+        private const val CHUNK_BYTES = 1280
+        private const val UI_LEVEL_INTERVAL_MS = 65L
+        private const val VOICE_RMS_THRESHOLD = 220.0
     }
 }

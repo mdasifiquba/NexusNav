@@ -394,33 +394,33 @@ class LiveSessionService : Service(), ControlAccessibilityService.SessionBridge 
             }
 
             if (result.success) {
-                screenCapturer?.requestImmediateFrame(delayMs = 120L)
+                screenCapturer?.requestImmediateFrame(delayMs = 260L)
             }
 
             val shouldIncludeElements = executor != null &&
                 action !is GeminiLiveProtocol.ValidatedAction.GetScreenElements &&
                 action !is GeminiLiveProtocol.ValidatedAction.ReadScreenText &&
+                action !is GeminiLiveProtocol.ValidatedAction.OpenApp &&
+                action !is GeminiLiveProtocol.ValidatedAction.GoogleSearch &&
                 action !is GeminiLiveProtocol.ValidatedAction.DrawAnnotation &&
                 action !is GeminiLiveProtocol.ValidatedAction.ClearAnnotations
 
             val uiSummary = if (shouldIncludeElements && result.success) {
-                if (action is GeminiLiveProtocol.ValidatedAction.OpenApp ||
-                    action is GeminiLiveProtocol.ValidatedAction.GoogleSearch ||
-                    action is GeminiLiveProtocol.ValidatedAction.Tap ||
+                if (action is GeminiLiveProtocol.ValidatedAction.Tap ||
                     action is GeminiLiveProtocol.ValidatedAction.TapElement ||
                     action is GeminiLiveProtocol.ValidatedAction.FindAndTap ||
                     action is GeminiLiveProtocol.ValidatedAction.Scroll ||
                     action is GeminiLiveProtocol.ValidatedAction.PressKey
                 ) {
-                    runCatching { Thread.sleep(120L) }
+                    runCatching { Thread.sleep(80L) }
                 }
                 val snapLatch = java.util.concurrent.CountDownLatch(1)
                 var summary: String? = null
                 main.post {
-                    summary = executor?.captureUiSummary()
+                    summary = executor?.captureUiSummary(maxItems = 22)
                     snapLatch.countDown()
                 }
-                snapLatch.await(1, java.util.concurrent.TimeUnit.SECONDS)
+                snapLatch.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
                 summary
             } else {
                 null

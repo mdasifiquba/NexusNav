@@ -131,12 +131,14 @@ class GeminiLiveClient(
 
     fun sendAudioChunk(pcmBase64: String): Boolean {
         if (!isReady()) return false
-        return webSocket?.send(GeminiLiveProtocol.buildAudioRealtimeInput(pcmBase64).toString()) == true
+        val payload = """{"realtimeInput":{"audio":{"mimeType":"${GeminiLiveProtocol.INPUT_AUDIO_MIME}","data":"$pcmBase64"}}}"""
+        return webSocket?.send(payload) == true
     }
 
     fun sendScreenFrame(jpegBase64: String): Boolean {
         if (!canSendVideoFrame()) return false
-        return webSocket?.send(GeminiLiveProtocol.buildImageRealtimeInput(jpegBase64).toString()) == true
+        val payload = """{"realtimeInput":{"video":{"mimeType":"image/jpeg","data":"$jpegBase64"}}}"""
+        return webSocket?.send(payload) == true
     }
 
     fun sendFrameContext(
@@ -191,6 +193,6 @@ class GeminiLiveClient(
 
     companion object {
         private const val TAG = "MouseLiveClient"
-        private const val MAX_VIDEO_BACKLOG_BYTES = 48_000L
+        private const val MAX_VIDEO_BACKLOG_BYTES = 24_000L
     }
 }
