@@ -36,6 +36,7 @@ class SafetyGuard {
         private set
 
     private var serial: Long = 0L
+    private val seenCallIds = ArrayDeque<String>(64)
 
     @Synchronized
     fun reset() {
@@ -46,6 +47,22 @@ class SafetyGuard {
         focusedWindowId = -1
         focusedPackage = null
         hasSafeTarget = false
+        seenCallIds.clear()
+    }
+
+    /**
+     * Deduplicates tool call IDs (BUADive execution-gate invariant) so streamed or
+     * retried tool calls are never executed twice.
+     */
+    @Synchronized
+    fun markCallIdIfNew(callId: String): Boolean {
+        if (callId.isBlank()) return true
+        if (seenCallIds.contains(callId)) return false
+        if (seenCallIds.size >= 64) {
+            seenCallIds.removeFirst()
+        }
+        seenCallIds.addLast(callId)
+        return true
     }
 
     @Synchronized

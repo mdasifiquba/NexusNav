@@ -10,6 +10,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PathMeasure
 import android.graphics.PixelFormat
 import android.graphics.PointF
 import android.graphics.RectF
@@ -71,6 +72,7 @@ class OverlayManager(
 
     private val inkLayer = InkOverlayView(service)
     private val pointerLayer = PointerOverlayView(service, cursorConfig)
+    private val teachPadLayer = TeachPadOverlayView(service)
     private val captionLayer = CaptionOverlayView(service)
 
     private val rootLayer = object : FrameLayout(service) {
@@ -87,6 +89,7 @@ class OverlayManager(
         clipChildren = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         addView(inkLayer, MATCH_PARENT, MATCH_PARENT)
+        addView(teachPadLayer.apply { visibility = View.GONE }, MATCH_PARENT, MATCH_PARENT)
         addView(pointerLayer, MATCH_PARENT, MATCH_PARENT)
         addView(
             captionLayer,
@@ -146,12 +149,31 @@ class OverlayManager(
     fun onVoiceActivity(speaking: Boolean) {
         main.post {
             captionLayer.setVoiceActive(speaking)
+            pointerLayer.setVoiceListening(speaking)
         }
     }
 
     fun onPhaseStatus(text: String, active: Boolean = true) {
         main.post {
             captionLayer.setStatus(text, active)
+            val mood = when {
+                text.startsWith("Thinking", ignoreCase = true) ||
+                    text.startsWith("Planning", ignoreCase = true) ||
+                    text.startsWith("Reading", ignoreCase = true) ||
+                    text.startsWith("Watching", ignoreCase = true) ||
+                    text.startsWith("Step ", ignoreCase = true) -> CharacterMood.THINKING
+                text.startsWith("Speaking", ignoreCase = true) -> CharacterMood.SPEAKING
+                text.startsWith("Listening", ignoreCase = true) ||
+                    text.startsWith("Hearing", ignoreCase = true) -> CharacterMood.LISTENING
+                else -> CharacterMood.IDLE
+            }
+            pointerLayer.setMood(mood)
+        }
+    }
+
+    fun onActionSuccess() {
+        main.post {
+            pointerLayer.triggerCelebrate()
         }
     }
 
@@ -164,6 +186,13 @@ class OverlayManager(
     fun onAiSpeaking(speaking: Boolean) {
         main.post {
             captionLayer.setAiSpeaking(speaking)
+            pointerLayer.setAiSpeaking(speaking)
+        }
+    }
+
+    fun onAiSpeechLevel(level: Float, shape: Float = 0.5f) {
+        main.post {
+            pointerLayer.setAiSpeechLevel(level, shape)
         }
     }
 
@@ -182,6 +211,12 @@ class OverlayManager(
     fun movePointerAndPulse(x: Float, y: Float, press: Boolean, durationMs: Long = 140L) {
         main.post {
             pointerLayer.point(x, y, press, durationMs, onArrived = null)
+        }
+    }
+
+    fun movePointerAlongPath(path: Path, durationMs: Long) {
+        main.post {
+            pointerLayer.followPath(path, durationMs)
         }
     }
 
@@ -210,6 +245,52 @@ class OverlayManager(
     fun clearAnnotations() {
         main.post {
             inkLayer.clear()
+        }
+    }
+
+    fun startTeachStrokePad(
+        title: String,
+        onDone: (List<List<Pair<Int, Int>>>) -> Unit,
+        onCancel: () -> Unit,
+    ) {
+        main.post {
+            teachPadLayer.configure(
+                title = title,
+                topInsetPx = currentTopInset(),
+                onDone = { strokes ->
+                    stopTeachStrokePadInternal()
+                    onDone(strokes)
+                },
+                onCancel = {
+                    stopTeachStrokePadInternal()
+                    onCancel()
+                },
+            )
+            teachPadLayer.visibility = View.VISIBLE
+            setRootTouchable(true)
+            captionLayer.setStatus("Teach Pad: Draw now", active = true)
+        }
+    }
+
+    fun stopTeachStrokePad(): List<List<Pair<Int, Int>>> {
+        val captured = teachPadLayer.collectNormalizedStrokes()
+        main.post {
+            stopTeachStrokePadInternal()
+        }
+        return captured
+    }
+
+    private fun stopTeachStrokePadInternal() {
+        teachPadLayer.visibility = View.GONE
+        teachPadLayer.clearCanvas()
+        setRootTouchable(false)
+    }
+
+    private fun setRootTouchable(touchable: Boolean) {
+        if (rootLayer.parent == null) return
+        val extra = if (touchable) FLAG_KEEP_SCREEN_ON else (FLAG_NOT_TOUCHABLE or FLAG_KEEP_SCREEN_ON)
+        runCatching {
+            wm.updateViewLayout(rootLayer, overlayParams(MATCH_PARENT, MATCH_PARENT, extra))
         }
     }
 
@@ -277,8 +358,11 @@ class OverlayManager(
         private val config: ApiKeyStore.CursorConfig,
     ) : FrameLayout(context) {
         private val d = resources.displayMetrics.density
+        private val hasCharacterAvatar = config.avatar != ApiKeyStore.CursorAvatar.ROCKET_POINTER
         private val cursorDp = config.size.dp
         private val cursorPx = (cursorDp * d).toInt()
+        private val cursorWidthPx = if (hasCharacterAvatar) (cursorDp * 1.48f * d).toInt() else cursorPx
+        private val cursorHeightPx = if (hasCharacterAvatar) (cursorDp * 1.48f * 1.12f * d).toInt() else cursorPx
         private val glide = PathInterpolator(0.22f, 0.0f, 0.14f, 1.0f)
         private val spring = OvershootInterpolator(1.3f)
         private var destination: PointF? = null
@@ -286,22 +370,51 @@ class OverlayManager(
         private var available = false
         private var connecting = true
         private var playedStartupSweep = false
+        private var aiSpeaking = false
+        private var voiceListening = false
         private var moveAnimator: ValueAnimator? = null
         private var scaleAnimator: ValueAnimator? = null
+        private var mouthTalkAnimator: ValueAnimator? = null
+        private var mouthLandAnimator: ValueAnimator? = null
         private var pendingArrival: (() -> Unit)? = null
         private var flipX = 1f
         private var flipY = 1f
         private var livingScale = if (config.dynamicSize) REST_SCALE else 1f
         private var breathScale = 1f
+        private var springScaleX = 1f
+        private var springScaleY = 1f
+        private var targetStretchScaleX = 1f
+        private var targetStretchScaleY = 1f
+        private var velScaleX = 0f
+        private var velScaleY = 0f
+        private var springLagX = 0f
+        private var springLagY = 0f
+        private var velLagX = 0f
+        private var velLagY = 0f
+        private var springLoopActive = false
+        private var lastSpringTickMs = 0L
+        private var activeMood = CharacterMood.IDLE
+        private var isDragging = false
+        private var celebrateUntilMs = 0L
 
         private val sparklesActive =
             config.sparkles || config.animation == ApiKeyStore.CursorAnimation.GENIE_SPARKLES
         private val trailActive =
             sparklesActive || config.animation == ApiKeyStore.CursorAnimation.TRAIL || config.animation == ApiKeyStore.CursorAnimation.SPRING
 
-        private val trailLayer = TrailOverlayView(context, config.color.argb, genieSparkles = sparklesActive)
+        private val trailLayer = TrailOverlayView(
+            context = context,
+            tint = config.color.argb,
+            genieSparkles = sparklesActive,
+            avatar = config.avatar,
+        )
 
-        private val cursor = CursorGlyphView(context, config.color.argb, glowHalo = sparklesActive).apply {
+        private val cursor = CursorGlyphView(
+            context = context,
+            avatar = config.avatar,
+            fillColor = config.color.argb,
+            glowHalo = sparklesActive,
+        ).apply {
             alpha = 0f
         }
 
@@ -352,9 +465,13 @@ class OverlayManager(
                         idleEase((now - idleRiseAtMs) / 480f) * (1f - idleEase((now - idleFallAtMs) / 150f))
                     }
                     val phase = (now % 4800L) * (2.0 * PI / 4800.0)
+                    cursor.setIdlePhase(phase.toFloat())
                     cursor.rotation = (strength * (-3.5 * sin(phase) - 0.75 * sin(2.0 * phase))).toFloat()
                     breathScale = 1f + strength * (sin(phase * 1.5).toFloat() * 0.025f)
                     applyCompositeScale()
+                } else {
+                    val phase = (it.currentPlayTime % 4800L) * (2.0 * PI / 4800.0)
+                    cursor.setIdlePhase(phase.toFloat())
                 }
             }
         }
@@ -408,6 +525,73 @@ class OverlayManager(
             }
         }
 
+        private val celebrateClearTask = Runnable {
+            refreshEffectiveMood()
+        }
+
+        private val springLoop = object : Runnable {
+            override fun run() {
+                val now = android.os.SystemClock.uptimeMillis()
+                val dt = if (lastSpringTickMs == 0L) 1f / 60f else ((now - lastSpringTickMs) / 1000f).coerceIn(0.004f, 0.033f)
+                lastSpringTickMs = now
+
+                val stiffness = 320f
+                val damping = 16.5f
+                val ax = (targetStretchScaleX - springScaleX) * stiffness - velScaleX * damping
+                val ay = (targetStretchScaleY - springScaleY) * stiffness - velScaleY * damping
+                velScaleX += ax * dt
+                velScaleY += ay * dt
+                springScaleX = (springScaleX + velScaleX * dt).coerceIn(0.65f, 1.45f)
+                springScaleY = (springScaleY + velScaleY * dt).coerceIn(0.65f, 1.45f)
+
+                val lagStiffness = 210f
+                val lagDamping = 14.5f
+                val alx = -springLagX * lagStiffness - velLagX * lagDamping
+                val aly = -springLagY * lagStiffness - velLagY * lagDamping
+                velLagX += alx * dt
+                velLagY += aly * dt
+                springLagX = (springLagX + velLagX * dt).coerceIn(-4f, 4f)
+                springLagY = (springLagY + velLagY * dt).coerceIn(-4f, 4f)
+
+                applyCompositeScale()
+                cursor.setSpringVelocity(springLagX, springLagY)
+
+                val settled = kotlin.math.abs(springScaleX - targetStretchScaleX) < 0.004f &&
+                    kotlin.math.abs(springScaleY - targetStretchScaleY) < 0.004f &&
+                    kotlin.math.abs(velScaleX) < 0.02f &&
+                    kotlin.math.abs(velScaleY) < 0.02f &&
+                    kotlin.math.abs(springLagX) < 0.02f &&
+                    kotlin.math.abs(springLagY) < 0.02f &&
+                    kotlin.math.abs(velLagX) < 0.04f &&
+                    kotlin.math.abs(velLagY) < 0.04f
+                if (!settled || moveAnimator != null) {
+                    postOnAnimation(this)
+                } else {
+                    springScaleX = targetStretchScaleX
+                    springScaleY = targetStretchScaleY
+                    velScaleX = 0f
+                    velScaleY = 0f
+                    springLagX = 0f
+                    springLagY = 0f
+                    velLagX = 0f
+                    velLagY = 0f
+                    applyCompositeScale()
+                    cursor.setSpringVelocity(0f, 0f)
+                    springLoopActive = false
+                    lastSpringTickMs = 0L
+                }
+            }
+        }
+
+        private fun startSpringLoop() {
+            if (!ValueAnimator.areAnimatorsEnabled()) return
+            if (!springLoopActive) {
+                springLoopActive = true
+                lastSpringTickMs = android.os.SystemClock.uptimeMillis()
+                postOnAnimation(springLoop)
+            }
+        }
+
         private val hoverThrusterLoop = object : Runnable {
             override fun run() {
                 if ((available || connecting) && cursor.alpha > 0.35f && sparklesActive) {
@@ -434,10 +618,15 @@ class OverlayManager(
             layoutDirection = LAYOUT_DIRECTION_LTR
             addView(trailLayer, MATCH_PARENT, MATCH_PARENT)
             addView(pulse, (62 * d).toInt(), (62 * d).toInt())
-            addView(cursor, cursorPx, cursorPx)
-            val pivotRatio = 4f / 44f
-            cursor.pivotX = cursorPx * pivotRatio
-            cursor.pivotY = cursorPx * pivotRatio
+            addView(cursor, cursorWidthPx, cursorHeightPx)
+            if (hasCharacterAvatar) {
+                cursor.pivotX = cursorWidthPx * CharacterAvatarDrawer.PIVOT_X_RATIO
+                cursor.pivotY = cursorHeightPx * CharacterAvatarDrawer.PIVOT_Y_RATIO
+            } else {
+                val pivotRatio = 4f / 44f
+                cursor.pivotX = cursorPx * pivotRatio
+                cursor.pivotY = cursorPx * pivotRatio
+            }
         }
 
         fun showConnecting() {
@@ -470,18 +659,100 @@ class OverlayManager(
             }
         }
 
+        fun setAiSpeaking(speaking: Boolean) {
+            aiSpeaking = speaking
+            if (!speaking) {
+                mouthTalkAnimator?.cancel()
+                cursor.setSpeechMouth(0f)
+            } else if (ValueAnimator.areAnimatorsEnabled()) {
+                // Subtle fallback cadence when TTS speaks without raw PCM chunk levels
+                if (mouthTalkAnimator == null) {
+                    mouthTalkAnimator = ValueAnimator.ofFloat(0.15f, 0.55f).apply {
+                        duration = 260L
+                        repeatCount = ValueAnimator.INFINITE
+                        repeatMode = ValueAnimator.REVERSE
+                        interpolator = glide
+                        addUpdateListener {
+                            if (aiSpeaking) cursor.setSpeechPulse(it.animatedValue as Float)
+                        }
+                    }
+                }
+                if (mouthTalkAnimator?.isStarted != true) {
+                    mouthTalkAnimator?.start()
+                }
+            }
+        }
+
+        fun setAiSpeechLevel(level: Float, shape: Float = 0.5f) {
+            cursor.setSpeechMouth(level, shape)
+        }
+
+        fun setVoiceListening(listening: Boolean) {
+            voiceListening = listening
+            cursor.setListeningMouth(listening)
+        }
+
+        fun setMood(mood: CharacterMood) {
+            activeMood = mood
+            refreshEffectiveMood()
+        }
+
+        fun triggerCelebrate(durationMs: Long = 820L) {
+            celebrateUntilMs = android.os.SystemClock.uptimeMillis() + durationMs
+            removeCallbacks(celebrateClearTask)
+            postDelayed(celebrateClearTask, durationMs + 20L)
+            refreshEffectiveMood()
+            val pos = currentPos
+            if (pos != null && sparklesActive) {
+                trailLayer.emitBurst(pos.x, pos.y, count = 12)
+            }
+        }
+
+        private fun refreshEffectiveMood() {
+            val now = android.os.SystemClock.uptimeMillis()
+            val effective = when {
+                isDragging -> CharacterMood.DRAGGING
+                now < celebrateUntilMs -> CharacterMood.CELEBRATING
+                else -> activeMood
+            }
+            cursor.setMood(effective)
+        }
+
         fun stopIdle() {
             removeCallbacks(blinkLoop)
             removeCallbacks(doubleBlinkTask)
             removeCallbacks(relaxScaleTask)
             removeCallbacks(hoverThrusterLoop)
+            removeCallbacks(celebrateClearTask)
+            removeCallbacks(springLoop)
+            springLoopActive = false
+            springScaleX = 1f
+            springScaleY = 1f
+            targetStretchScaleX = 1f
+            targetStretchScaleY = 1f
+            velScaleX = 0f
+            velScaleY = 0f
+            springLagX = 0f
+            springLagY = 0f
+            velLagX = 0f
+            velLagY = 0f
+            isDragging = false
+            celebrateUntilMs = 0L
             cancelMove(firePending = false)
             scaleAnimator?.cancel()
+            mouthTalkAnimator?.cancel()
+            mouthLandAnimator?.cancel()
             idleSway.cancel()
             idleResumeAtMs = 0L
             blinkAnimator.cancel()
             trailLayer.setBoostPlume(0f, 0f, 0f, 0f, 0f)
             cursor.setBlink(0f)
+            cursor.setMoveMouth(0f)
+            cursor.setSpeechMouth(0f)
+            cursor.setSnapAmount(0f)
+            cursor.setSpringVelocity(0f, 0f)
+            cursor.setMood(CharacterMood.IDLE)
+            cursor.setListeningMouth(false)
             cursor.rotation = 0f
         }
 
@@ -508,7 +779,7 @@ class OverlayManager(
                 val startY = destination?.y ?: (height * 0.34f)
                 point(startX, startY, press = false, travelMs = 0L, onArrived = null)
             }
-            if (config.idleSway && !idleSway.isStarted && ValueAnimator.areAnimatorsEnabled()) {
+            if ((config.idleSway || hasCharacterAvatar) && !idleSway.isStarted && ValueAnimator.areAnimatorsEnabled()) {
                 idleSway.start()
             }
             removeCallbacks(blinkLoop)
@@ -521,8 +792,17 @@ class OverlayManager(
 
         private fun computeTailNozzle(tipX: Float, tipY: Float): PointF {
             val scale = livingScale * breathScale
-            val localDx = (19.5f / 44f) * cursorPx * flipX * scale
-            val localDy = (20.5f / 44f) * cursorPx * flipY * scale
+            val localDx = if (hasCharacterAvatar) {
+                val nozzleNormX = if (config.avatar == ApiKeyStore.CursorAvatar.IRON_MAN) 0.42f else 0.50f
+                nozzleNormX * cursorWidthPx * flipX * scale
+            } else {
+                (19.5f / 44f) * cursorPx * flipX * scale
+            }
+            val localDy = if (hasCharacterAvatar) {
+                ((102f - 44f) / 112f) * cursorHeightPx * flipY * scale
+            } else {
+                (20.5f / 44f) * cursorPx * flipY * scale
+            }
             val rad = Math.toRadians(cursor.rotation.toDouble())
             val cosR = cos(rad).toFloat()
             val sinR = sin(rad).toFloat()
@@ -534,8 +814,8 @@ class OverlayManager(
 
         private fun applyCompositeScale() {
             val s = livingScale * breathScale
-            cursor.scaleX = flipX * s
-            cursor.scaleY = flipY * s
+            cursor.scaleX = flipX * s * springScaleX
+            cursor.scaleY = flipY * s * springScaleY
         }
 
         private fun animateLivingScale(targetScale: Float, durationMs: Long) {
@@ -607,6 +887,7 @@ class OverlayManager(
                     cursor.rotation = (dx / maxOf(1f, w) * 180f).coerceIn(-18f, 18f)
                     cursor.setLookDirection(dx, dy)
                     val boost = sin(t * PI).toFloat().coerceIn(0.25f, 1f)
+                    cursor.setMoveMouth(boost)
                     val nozzle = computeTailNozzle(cx, cy)
                     if (trailActive) {
                         trailLayer.setBoostPlume(nozzle.x, nozzle.y, -dx, -dy, boost)
@@ -624,6 +905,7 @@ class OverlayManager(
                         trailLayer.setBoostPlume(0f, 0f, 0f, 0f, 0f)
                         cursor.rotation = 0f
                         cursor.setLookDirection(0f, 0f)
+                        cursor.setMoveMouth(0f)
                         if (sparklesActive) trailLayer.emitBurst(p3.x, p3.y, count = 8)
                         triggerBlinkNow()
                         if (config.dynamicSize) {
@@ -645,9 +927,9 @@ class OverlayManager(
         }
 
         private fun placeCursorImmediate(x: Float, y: Float) {
-            val edgeMargin = (cursorDp - 3) * d
+            val edgeMargin = if (hasCharacterAvatar) cursorWidthPx * 0.82f else (cursorDp - 3) * d
             flipX = if (x + edgeMargin > width) -1f else 1f
-            flipY = if (y + edgeMargin > height) -1f else 1f
+            flipY = if (!hasCharacterAvatar && y + edgeMargin > height) -1f else 1f
             applyCompositeScale()
             cursor.translationX = x - cursor.pivotX
             cursor.translationY = y - cursor.pivotY
@@ -679,9 +961,9 @@ class OverlayManager(
 
             val prev = currentPos ?: destination ?: PointF(x, y)
             destination = PointF(x, y)
-            val edgeMargin = (cursorDp - 3) * d
+            val edgeMargin = if (hasCharacterAvatar) cursorWidthPx * 0.82f else (cursorDp - 3) * d
             flipX = if (x + edgeMargin > width) -1f else 1f
-            flipY = if (y + edgeMargin > height) -1f else 1f
+            flipY = if (!hasCharacterAvatar && y + edgeMargin > height) -1f else 1f
 
             val distPx = hypot(x - prev.x, y - prev.y)
             val diagPx = hypot(width.toFloat(), height.toFloat()).coerceAtLeast(1f)
@@ -719,6 +1001,8 @@ class OverlayManager(
 
             cursor.alpha = 1f
             breathScale = 1f
+            isDragging = true
+            refreshEffectiveMood()
             if (idleSway.isStarted) {
                 notifyIdleMove(if (press) maxOf(effectiveMs, 190L) else effectiveMs)
             }
@@ -767,6 +1051,14 @@ class OverlayManager(
                     cursor.setLookDirection(dxTotal, dyTotal)
 
                     val boost = (0.35f + 0.65f * sin(clampedT * PI).toFloat()).coerceIn(0f, 1f)
+                    cursor.setMoveMouth(boost)
+                    val speedNorm = (hypot(stepDx, stepDy) / (18f * d)).coerceIn(0f, 1f)
+                    val stretch = speedNorm * 0.13f * sin(clampedT * PI).toFloat()
+                    targetStretchScaleX = 1f - stretch * 0.45f
+                    targetStretchScaleY = 1f + stretch
+                    velLagX += (stepDx / maxOf(1f, d)) * 0.18f
+                    velLagY += (stepDy / maxOf(1f, d)) * 0.14f
+                    startSpringLoop()
                     val nozzle = computeTailNozzle(cx, cy)
                     if (trailActive) {
                         trailLayer.setBoostPlume(nozzle.x, nozzle.y, -stepDx, -stepDy, boost)
@@ -781,17 +1073,24 @@ class OverlayManager(
                     override fun onAnimationCancel(animation: Animator) {
                         finishedNaturally = false
                         pendingArrival = null
+                        targetStretchScaleX = 1f
+                        targetStretchScaleY = 1f
+                        startSpringLoop()
                         trailLayer.setBoostPlume(0f, 0f, 0f, 0f, 0f)
                     }
 
                     override fun onAnimationEnd(animation: Animator) {
                         if (moveAnimator !== animation) return
                         moveAnimator = null
+                        targetStretchScaleX = 1f
+                        targetStretchScaleY = 1f
+                        startSpringLoop()
                         trailLayer.setBoostPlume(0f, 0f, 0f, 0f, 0f)
                         if (!finishedNaturally) return
                         currentPos = PointF(x, y)
                         cursor.rotation = 0f
                         cursor.setLookDirection(0f, 0f)
+                        cursor.setMoveMouth(0f)
                         val callback = pendingArrival
                         pendingArrival = null
                         if (press) {
@@ -809,11 +1108,122 @@ class OverlayManager(
             anim.start()
         }
 
+        fun followPath(path: Path, durationMs: Long) {
+            if (width == 0 || height == 0) return
+            val pm = PathMeasure(path, false)
+            val totalLen = pm.length
+            if (totalLen < 1f || durationMs <= 0L) return
+            cancelMove(firePending = false)
+            removeCallbacks(relaxScaleTask)
+            cursor.alpha = 1f
+            breathScale = 1f
+            isDragging = true
+            refreshEffectiveMood()
+            if (idleSway.isStarted) {
+                notifyIdleMove(durationMs)
+            }
+            val startPos = FloatArray(2)
+            val endPos = FloatArray(2)
+            pm.getPosTan(0f, startPos, null)
+            pm.getPosTan(totalLen, endPos, null)
+            destination = PointF(endPos[0], endPos[1])
+            var lastX = startPos[0]
+            var lastY = startPos[1]
+            var stepDist = 0f
+            var finishedNaturally = false
+
+            val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = durationMs
+                interpolator = android.view.animation.LinearInterpolator()
+                val pos = FloatArray(2)
+                val tan = FloatArray(2)
+                addUpdateListener { va ->
+                    val t = va.animatedFraction.coerceIn(0f, 1f)
+                    pm.getPosTan(totalLen * t, pos, tan)
+                    val cx = pos[0]
+                    val cy = pos[1]
+                    val dx = cx - lastX
+                    val dy = cy - lastY
+                    lastX = cx
+                    lastY = cy
+                    currentPos = PointF(cx, cy)
+                    cursor.translationX = cx - cursor.pivotX
+                    cursor.translationY = cy - cursor.pivotY
+                    cursor.rotation = (tan[0] * 10f).coerceIn(-12f, 12f)
+                    cursor.setLookDirection(tan[0], tan[1])
+                    val boost = (0.4f + 0.6f * sin(t * PI).toFloat()).coerceIn(0f, 1f)
+                    cursor.setMoveMouth(boost)
+                    val speedNorm = (hypot(dx, dy) / (16f * d)).coerceIn(0f, 1f)
+                    val stretch = speedNorm * 0.11f * sin(t * PI).toFloat()
+                    targetStretchScaleX = 1f - stretch * 0.42f
+                    targetStretchScaleY = 1f + stretch
+                    velLagX += (dx / maxOf(1f, d)) * 0.16f
+                    velLagY += (dy / maxOf(1f, d)) * 0.12f
+                    startSpringLoop()
+                    val nozzle = computeTailNozzle(cx, cy)
+                    if (trailActive) {
+                        trailLayer.setBoostPlume(nozzle.x, nozzle.y, -dx, -dy, boost)
+                    }
+                    stepDist += hypot(dx, dy)
+                    if (trailActive && stepDist >= 8f * d) {
+                        stepDist = 0f
+                        trailLayer.emitRocketBoost(nozzle.x, nozzle.y, dx, dy, boost)
+                    }
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationCancel(animation: Animator) {
+                        finishedNaturally = false
+                        isDragging = false
+                        refreshEffectiveMood()
+                        targetStretchScaleX = 1f
+                        targetStretchScaleY = 1f
+                        startSpringLoop()
+                        trailLayer.setBoostPlume(0f, 0f, 0f, 0f, 0f)
+                        cursor.setMoveMouth(0f)
+                    }
+
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (moveAnimator !== animation) return
+                        moveAnimator = null
+                        isDragging = false
+                        refreshEffectiveMood()
+                        targetStretchScaleX = 1f
+                        targetStretchScaleY = 1f
+                        startSpringLoop()
+                        trailLayer.setBoostPlume(0f, 0f, 0f, 0f, 0f)
+                        cursor.rotation = 0f
+                        cursor.setLookDirection(0f, 0f)
+                        cursor.setMoveMouth(0f)
+                        if (finishedNaturally && config.dynamicSize) {
+                            removeCallbacks(relaxScaleTask)
+                            postDelayed(relaxScaleTask, 320L)
+                        }
+                    }
+                })
+            }
+            finishedNaturally = true
+            moveAnimator = anim
+            anim.start()
+        }
+
         private fun triggerTapFeedback(x: Float, y: Float) {
             if (sparklesActive) {
                 trailLayer.emitBurst(x, y, count = 14)
             }
             triggerBlinkNow()
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                mouthLandAnimator?.cancel()
+                mouthLandAnimator = ValueAnimator.ofFloat(1f, 0f).apply {
+                    duration = 380L
+                    interpolator = glide
+                    addUpdateListener {
+                        val v = it.animatedValue as Float
+                        cursor.setTapMouth(v * 0.95f)
+                        cursor.setSnapAmount(v)
+                    }
+                    start()
+                }
+            }
             if (config.dynamicSize) {
                 livingScale = LAND_SCALE
                 applyCompositeScale()
@@ -830,15 +1240,15 @@ class OverlayManager(
             pulse.scaleY = 0.25f
             pulse.animate().scaleX(1.12f).scaleY(1.12f).alpha(0f).setDuration(300L).start()
 
-            val targetScale = if (config.dynamicSize) LAND_SCALE else 1f
-            cursor.scaleX = flipX * targetScale * 0.80f
-            cursor.scaleY = flipY * targetScale * 0.72f
-            cursor.animate()
-                .scaleX(flipX * targetScale)
-                .scaleY(flipY * targetScale)
-                .setDuration(190L)
-                .setInterpolator(OvershootInterpolator(2.1f))
-                .start()
+            // True damped spring squash-and-rebound impulse on tap impact
+            targetStretchScaleX = 1f
+            targetStretchScaleY = 1f
+            springScaleX = 1.24f
+            springScaleY = 0.78f
+            velScaleX = -2.2f
+            velScaleY = 3.4f
+            applyCompositeScale()
+            startSpringLoop()
         }
 
         private companion object {
@@ -848,17 +1258,31 @@ class OverlayManager(
         }
     }
 
-    /** Draws the friendly NexusNav cursor vector with catchlight blinking eyes & soft glow halo. */
+    /** Draws the active cursor avatar (Rocket Pointer, Genie Character, or Iron Man). */
     private class CursorGlyphView(
         context: Context,
+        private val avatar: ApiKeyStore.CursorAvatar,
         private val fillColor: Int,
         private val glowHalo: Boolean,
     ) : View(context) {
+        private val avatarDrawer = CharacterAvatarDrawer.create(avatar)
         private var blinkAmount = 0f
         private var lookX = 0f
         private var lookY = 0f
         private var targetLookX = 0f
         private var targetLookY = 0f
+        private var moveMouth = 0f
+        private var speechMouth = 0f
+        private var speechShape = 0.5f
+        private var speechPulse = 0f
+        private var lastSpeechLevelAtMs = 0L
+        private var tapMouth = 0f
+        private var snapAmount = 0f
+        private var springVelX = 0f
+        private var springVelY = 0f
+        private var mood = CharacterMood.IDLE
+        private var idlePhase = 0f
+        private var listeningMouth = false
 
         private val cursorPath = Path().apply {
             moveTo(4.2f, 9.2f)
@@ -902,9 +1326,92 @@ class OverlayManager(
             color = 0xFF161522.toInt()
         }
         private val lidPath = Path()
+        private val mouthPath = Path()
+        private val mouthStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.65f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            color = 0xFF161522.toInt()
+        }
+        private val mouthFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xFF231320.toInt()
+        }
+        private val teethPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xEEFFFFFF.toInt()
+        }
+        private val tonguePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = 0xFFFF6B8A.toInt()
+        }
+        private val lipHighlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 0.8f
+            strokeCap = Paint.Cap.ROUND
+            color = 0x55FFFFFF
+        }
 
         fun setBlink(amount: Float) {
             blinkAmount = amount.coerceIn(0f, 1f)
+            invalidate()
+        }
+
+        fun setMoveMouth(amount: Float) {
+            moveMouth += (amount.coerceIn(0f, 1f) - moveMouth) * 0.55f
+            if (amount == 0f && moveMouth < 0.03f) moveMouth = 0f
+            invalidate()
+        }
+
+        fun setSpeechMouth(level: Float, shape: Float = 0.5f) {
+            lastSpeechLevelAtMs = android.os.SystemClock.uptimeMillis()
+            speechMouth += (level.coerceIn(0f, 1f) - speechMouth) * 0.52f
+            speechShape += (shape.coerceIn(0f, 1f) - speechShape) * 0.45f
+            if (level == 0f && speechMouth < 0.03f) speechMouth = 0f
+            invalidate()
+        }
+
+        fun setSpeechPulse(amount: Float) {
+            speechPulse = amount.coerceIn(0f, 1f)
+            // Only use fallback cadence when no live PCM level arrived in the last 180ms (e.g. TTS)
+            if (android.os.SystemClock.uptimeMillis() - lastSpeechLevelAtMs > 180L) {
+                invalidate()
+            }
+        }
+
+        fun setTapMouth(amount: Float) {
+            tapMouth = amount.coerceIn(0f, 1f)
+            invalidate()
+        }
+
+        fun setSnapAmount(amount: Float) {
+            snapAmount = amount.coerceIn(0f, 1f)
+            invalidate()
+        }
+
+        fun setSpringVelocity(vx: Float, vy: Float) {
+            springVelX = vx
+            springVelY = vy
+            if (avatarDrawer != null) invalidate()
+        }
+
+        fun setMood(newMood: CharacterMood) {
+            if (mood == newMood) return
+            mood = newMood
+            if (avatarDrawer != null) invalidate()
+        }
+
+        fun setIdlePhase(phase: Float) {
+            idlePhase = phase
+            lookX += (targetLookX - lookX) * 0.16f
+            lookY += (targetLookY - lookY) * 0.16f
+            if (avatarDrawer != null) invalidate()
+        }
+
+        fun setListeningMouth(listening: Boolean) {
+            if (listeningMouth == listening) return
+            listeningMouth = listening
             invalidate()
         }
 
@@ -922,8 +1429,41 @@ class OverlayManager(
             invalidate()
         }
 
+        private fun currentSpeechLevel(): Float =
+            if (android.os.SystemClock.uptimeMillis() - lastSpeechLevelAtMs <= 180L) {
+                speechMouth
+            } else {
+                speechPulse
+            }
+
         override fun onDraw(canvas: Canvas) {
             if (width <= 0 || height <= 0) return
+            val drawer = avatarDrawer
+            if (drawer != null) {
+                drawer.draw(
+                    canvas = canvas,
+                    width = width.toFloat(),
+                    height = height.toFloat(),
+                    state = CharacterAvatarState(
+                        fillColor = fillColor,
+                        glowHalo = glowHalo,
+                        blinkAmount = blinkAmount,
+                        lookX = lookX,
+                        lookY = lookY,
+                        moveAmount = moveMouth,
+                        speechLevel = currentSpeechLevel(),
+                        speechShape = speechShape,
+                        tapAmount = tapMouth,
+                        snapAmount = snapAmount,
+                        listening = listeningMouth,
+                        mood = mood,
+                        springVelocityX = springVelX,
+                        springVelocityY = springVelY,
+                        idlePhase = idlePhase,
+                    ),
+                )
+                return
+            }
             canvas.save()
             canvas.scale(width / 44f, height / 44f)
             if (glowHalo) {
@@ -954,7 +1494,68 @@ class OverlayManager(
                     canvas.drawCircle(20.6f + lookX, cy - halfH * 0.38f, 0.58f, catchlightPaint)
                 }
             }
+            drawAnimatedMouth(canvas)
             canvas.restore()
+        }
+
+        private fun drawAnimatedMouth(canvas: Canvas) {
+            val mx = 17.8f + lookX * 0.9f
+            val my = 21.45f + lookY * 0.7f
+            val activeSpeech = currentSpeechLevel()
+            val openLevel = maxOf(moveMouth * 0.78f, activeSpeech, tapMouth * 0.85f).coerceIn(0f, 1f)
+
+            if (openLevel > 0.10f) {
+                val halfW = 1.95f + openLevel * 1.50f
+                val upperCurve = 0.20f + openLevel * 0.25f
+                val lowerDepth = 0.65f + openLevel * 2.15f
+                mouthPath.reset()
+                mouthPath.moveTo(mx - halfW, my - upperCurve * 0.4f)
+                // Soft Cupid's-bow / natural upper lip arc
+                mouthPath.quadTo(mx, my + upperCurve * 0.5f, mx + halfW, my - upperCurve * 0.4f)
+                // Smooth lower lip curve
+                mouthPath.cubicTo(
+                    mx + halfW * 0.82f,
+                    my + lowerDepth,
+                    mx - halfW * 0.82f,
+                    my + lowerDepth,
+                    mx - halfW,
+                    my - upperCurve * 0.4f,
+                )
+                mouthPath.close()
+                canvas.drawPath(mouthPath, mouthFillPaint)
+
+                canvas.save()
+                canvas.clipPath(mouthPath)
+                if (openLevel > 0.35f) {
+                    // Subtle upper teeth glint & soft coral tongue inside the mouth cavity
+                    canvas.drawRect(mx - halfW * 0.72f, my - 0.3f, mx + halfW * 0.72f, my + lowerDepth * 0.28f, teethPaint)
+                    canvas.drawOval(
+                        RectF(mx - halfW * 0.65f, my + lowerDepth * 0.42f, mx + halfW * 0.65f, my + lowerDepth * 1.15f),
+                        tonguePaint,
+                    )
+                }
+                canvas.restore()
+
+                // Crisp lip outline & subtle lower-lip sheen
+                canvas.drawPath(mouthPath, mouthStrokePaint)
+                canvas.drawArc(
+                    RectF(mx - halfW * 0.45f, my + lowerDepth * 0.78f, mx + halfW * 0.45f, my + lowerDepth * 1.12f),
+                    20f,
+                    140f,
+                    false,
+                    lipHighlightPaint,
+                )
+            } else if (listeningMouth) {
+                // Subtle attentive parted-lips "o" while listening
+                canvas.drawOval(RectF(mx - 1.25f, my - 0.65f, mx + 1.25f, my + 1.25f), mouthFillPaint)
+                canvas.drawOval(RectF(mx - 1.25f, my - 0.65f, mx + 1.25f, my + 1.25f), mouthStrokePaint)
+            } else {
+                // Subtle realistic resting smile line
+                mouthPath.reset()
+                mouthPath.moveTo(mx - 2.35f, my - 0.1f)
+                mouthPath.quadTo(mx, my + 1.45f, mx + 2.35f, my - 0.1f)
+                canvas.drawPath(mouthPath, mouthStrokePaint)
+            }
         }
     }
 
@@ -966,8 +1567,11 @@ class OverlayManager(
         context: Context,
         private val tint: Int,
         private val genieSparkles: Boolean,
+        private val avatar: ApiKeyStore.CursorAvatar = ApiKeyStore.CursorAvatar.ROCKET_POINTER,
     ) : View(context) {
-        private enum class Kind { STAR, CHINGARI, ORB }
+        private val genieSmoke = avatar == ApiKeyStore.CursorAvatar.ALADDIN_GENIE
+        private val ironManJet = avatar == ApiKeyStore.CursorAvatar.IRON_MAN
+        private enum class Kind { STAR, CHINGARI, ORB, SMOKE }
 
         private data class Particle(
             var x: Float,
@@ -1039,12 +1643,16 @@ class OverlayManager(
             invalidate()
         }
 
-        /** Continuous multi-layer hover lift sparks + Genie shimmer behind the parked cursor tail. */
+        /** Continuous multi-layer hover lift sparks + Genie shimmer/Iron Man thrusters behind the tail. */
         fun emitHoverPlume(nx: Float, ny: Float, dirX: Float, dirY: Float) {
             val now = android.os.SystemClock.uptimeMillis()
-            val layers = listOf(Kind.ORB, Kind.CHINGARI, Kind.STAR)
+            val layers = when {
+                genieSmoke -> listOf(Kind.SMOKE, Kind.SMOKE, Kind.STAR, Kind.ORB)
+                ironManJet -> listOf(Kind.CHINGARI, Kind.ORB, Kind.SMOKE)
+                else -> listOf(Kind.ORB, Kind.CHINGARI, Kind.STAR)
+            }
             for (i in layers.indices) {
-                val kind = if (i == 2 && Random.nextFloat() < 0.72f) Kind.STAR else layers[i]
+                val kind = if (!genieSmoke && !ironManJet && i == 2 && Random.nextFloat() < 0.72f) Kind.STAR else layers[i]
                 val fan = (Random.nextFloat() - 0.5f) * 0.85f
                 val speed = (0.38f + Random.nextFloat() * 0.45f) * d
                 particles.add(
@@ -1057,9 +1665,14 @@ class OverlayManager(
                             Kind.STAR -> (Random.nextFloat() * 2.6f + 4.4f) * d
                             Kind.CHINGARI -> (Random.nextFloat() * 2.0f + 2.4f) * d
                             Kind.ORB -> (Random.nextFloat() * 1.8f + 2.2f) * d
+                            Kind.SMOKE -> (Random.nextFloat() * 3.8f + 6.2f) * d
                         },
                         kind = kind,
-                        color = if (kind == Kind.CHINGARI) pickRocketColor() else pickGenieColor(),
+                        color = when (kind) {
+                            Kind.CHINGARI -> pickRocketColor()
+                            Kind.SMOKE -> if (ironManJet) 0xFF9ED8FF.toInt() else if (tint == Color.WHITE) 0xFF64F4FF.toInt() else tint
+                            else -> if (ironManJet) 0xFF53EEFF.toInt() else pickGenieColor()
+                        },
                         rotStart = Random.nextFloat() * 90f,
                         rotSpeed = (Random.nextFloat() - 0.5f) * 2.0f,
                         bornMs = now,
@@ -1067,6 +1680,7 @@ class OverlayManager(
                             Kind.STAR -> 580L
                             Kind.CHINGARI -> 420L
                             Kind.ORB -> 500L
+                            Kind.SMOKE -> 680L
                         },
                     ),
                 )
@@ -1074,10 +1688,10 @@ class OverlayManager(
             trimAndSchedule()
         }
 
-        /** Dense directional rocket chingari + Genie stars + nebula orbs shooting opposite travel. */
+        /** Dense directional rocket chingari + Genie stars/smoke + Iron Man thruster plasma opposite travel. */
         fun emitRocketBoost(nx: Float, ny: Float, moveDx: Float, moveDy: Float, power: Float) {
             val now = android.os.SystemClock.uptimeMillis()
-            if (genieSparkles) {
+            if (genieSparkles || genieSmoke || ironManJet) {
                 val mag = hypot(moveDx, moveDy).coerceAtLeast(1f)
                 val backX = -moveDx / mag
                 val backY = -moveDy / mag
@@ -1085,10 +1699,22 @@ class OverlayManager(
                 val perpY = backX
                 val count = if (power > 0.55f) 7 else 5
                 repeat(count) { idx ->
-                    val kind = when (idx % 3) {
-                        0 -> Kind.CHINGARI
-                        1 -> Kind.STAR
-                        else -> Kind.ORB
+                    val kind = when {
+                        genieSmoke -> when (idx % 3) {
+                            0 -> Kind.SMOKE
+                            1 -> Kind.STAR
+                            else -> Kind.SMOKE
+                        }
+                        ironManJet -> when (idx % 3) {
+                            0 -> Kind.CHINGARI
+                            1 -> Kind.ORB
+                            else -> Kind.SMOKE
+                        }
+                        else -> when (idx % 3) {
+                            0 -> Kind.CHINGARI
+                            1 -> Kind.STAR
+                            else -> Kind.ORB
+                        }
                     }
                     val fan = (Random.nextFloat() - 0.5f) * 1.2f
                     val jetSpeed = (0.95f + power * 1.35f + Random.nextFloat() * 0.65f) * d
@@ -1102,9 +1728,14 @@ class OverlayManager(
                                 Kind.STAR -> (Random.nextFloat() * 4.0f + 5.6f) * d
                                 Kind.CHINGARI -> (Random.nextFloat() * 3.2f + 4.0f) * d
                                 Kind.ORB -> (Random.nextFloat() * 2.2f + 2.4f) * d
+                                Kind.SMOKE -> (Random.nextFloat() * 4.8f + 7.2f) * d
                             },
                             kind = kind,
-                            color = if (kind == Kind.CHINGARI) pickRocketColor() else pickGenieColor(),
+                            color = when (kind) {
+                                Kind.CHINGARI -> pickRocketColor()
+                                Kind.SMOKE -> if (ironManJet) 0xFF9ED8FF.toInt() else if (tint == Color.WHITE) 0xFF64F4FF.toInt() else tint
+                                else -> if (ironManJet) 0xFF53EEFF.toInt() else pickGenieColor()
+                            },
                             rotStart = Random.nextFloat() * 90f,
                             rotSpeed = (Random.nextFloat() - 0.5f) * 3.0f,
                             bornMs = now,
@@ -1112,6 +1743,7 @@ class OverlayManager(
                                 Kind.STAR -> 640L
                                 Kind.CHINGARI -> 420L
                                 Kind.ORB -> 500L
+                                Kind.SMOKE -> 700L
                             },
                         ),
                     )
@@ -1215,6 +1847,7 @@ class OverlayManager(
                     Kind.STAR -> (1f - age) * (0.72f + 0.28f * sin(age * 16f))
                     Kind.CHINGARI -> (1f - age * age)
                     Kind.ORB -> (1f - age)
+                    Kind.SMOKE -> (1f - age) * 0.58f
                 }
                 val alpha = (twinkle.coerceIn(0f, 1f) * 240).toInt()
                 if (alpha <= 0) continue
@@ -1247,6 +1880,13 @@ class OverlayManager(
                         val r = p.radius * (1f - age * 0.5f)
                         paint.color = (p.color and 0x00FFFFFF) or ((alpha * 0.78f).toInt() shl 24)
                         canvas.drawCircle(px, py, r, paint)
+                    }
+                    Kind.SMOKE -> {
+                        val r = p.radius * (0.85f + age * 1.15f)
+                        paint.color = (p.color and 0x00FFFFFF) or ((alpha * 0.42f).toInt() shl 24)
+                        canvas.drawCircle(px, py, r, paint)
+                        paint.color = 0x00FFFFFF or ((alpha * 0.22f).toInt() shl 24)
+                        canvas.drawCircle(px - r * 0.18f, py - r * 0.18f, r * 0.55f, paint)
                     }
                 }
             }
@@ -1540,6 +2180,185 @@ class OverlayManager(
                     glowPaint,
                 )
                 canvas.drawRoundRect(left, centerY - halfH, right, centerY + halfH, radius, radius, barPaint)
+            }
+        }
+    }
+
+    /**
+     * Semi-transparent touch-capture pad activated only during Teach-Drawing mode so
+     * NexusNav can observe the user's exact finger strokes and mimic/save them 1-to-1.
+     */
+    private class TeachPadOverlayView(context: Context) : FrameLayout(context) {
+        private val d = resources.displayMetrics.density
+        private fun dp(v: Int) = (v * d).roundToInt()
+
+        private val recordedPxStrokes = mutableListOf<MutableList<Pair<Float, Float>>>()
+        private var activeStroke: MutableList<Pair<Float, Float>>? = null
+        private var onDoneCb: ((List<List<Pair<Int, Int>>>) -> Unit)? = null
+        private var onCancelCb: (() -> Unit)? = null
+
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 4.2f * d
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            color = 0xFF2ED493.toInt()
+        }
+
+        private val titleLabel = TextView(context).apply {
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            text = "Draw to Teach"
+        }
+
+        private val controlsBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                setColor(0xEE12141C.toInt())
+                cornerRadius = dp(24).toFloat()
+                setStroke(maxOf(1, dp(1)), 0x442ED493)
+            }
+        }
+
+        init {
+            setWillNotDraw(false)
+            setBackgroundColor(0x28000000)
+
+            fun makeActionBtn(label: String, bgColor: Int, onClick: () -> Unit): TextView =
+                TextView(context).apply {
+                    text = label
+                    textSize = 12.5f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(12), dp(6), dp(12), dp(6))
+                    background = GradientDrawable().apply {
+                        setColor(bgColor)
+                        cornerRadius = dp(16).toFloat()
+                    }
+                    setOnClickListener { onClick() }
+                }
+
+            val clearBtn = makeActionBtn("Clear", 0xFF33394A.toInt()) {
+                clearCanvas()
+            }
+            val doneBtn = makeActionBtn("Save & Mimic", 0xFF14BD79.toInt()) {
+                val strokes = collectNormalizedStrokes()
+                onDoneCb?.invoke(strokes)
+            }
+            val cancelBtn = makeActionBtn("Cancel", 0xFFD94A4A.toInt()) {
+                onCancelCb?.invoke()
+            }
+
+            controlsBar.addView(titleLabel)
+            controlsBar.addView(clearBtn, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(10) })
+            controlsBar.addView(doneBtn, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(6) })
+            controlsBar.addView(cancelBtn, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(6) })
+
+            addView(
+                controlsBar,
+                LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+                    .apply { bottomMargin = dp(42) },
+            )
+        }
+
+        fun configure(
+            title: String,
+            topInsetPx: Int,
+            onDone: (List<List<Pair<Int, Int>>>) -> Unit,
+            onCancel: () -> Unit,
+        ) {
+            clearCanvas()
+            titleLabel.text = "Teach: ${title.take(18)}"
+            onDoneCb = onDone
+            onCancelCb = onCancel
+            (controlsBar.layoutParams as? LayoutParams)?.let { lp ->
+                lp.bottomMargin = maxOf(dp(42), topInsetPx / 2)
+                controlsBar.layoutParams = lp
+            }
+        }
+
+        fun clearCanvas() {
+            synchronized(recordedPxStrokes) {
+                recordedPxStrokes.clear()
+                activeStroke = null
+            }
+            invalidate()
+        }
+
+        fun collectNormalizedStrokes(): List<List<Pair<Int, Int>>> {
+            val w = width.coerceAtLeast(1)
+            val h = height.coerceAtLeast(1)
+            val maxN = GeminiLiveProtocol.NORMALIZED_MAX
+            val snapshot = synchronized(recordedPxStrokes) {
+                recordedPxStrokes.map { it.toList() }
+            }
+            return snapshot.mapNotNull { stroke ->
+                if (stroke.size < 2) return@mapNotNull null
+                val sampled = if (stroke.size <= 72) {
+                    stroke
+                } else {
+                    val step = (stroke.size - 1).toFloat() / 71f
+                    List(72) { i -> stroke[(i * step).roundToInt().coerceIn(0, stroke.lastIndex)] }
+                }
+                val pts = sampled.map { (x, y) ->
+                    val nx = ((x / (w - 1).coerceAtLeast(1)) * maxN).roundToInt().coerceIn(0, maxN)
+                    val ny = ((y / (h - 1).coerceAtLeast(1)) * maxN).roundToInt().coerceIn(0, maxN)
+                    nx to ny
+                }.distinct()
+                pts.takeIf { it.size >= 2 }
+            }
+        }
+
+        override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    val list = mutableListOf(event.x to event.y)
+                    synchronized(recordedPxStrokes) {
+                        activeStroke = list
+                        recordedPxStrokes.add(list)
+                    }
+                    invalidate()
+                    return true
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    synchronized(recordedPxStrokes) {
+                        val cur = activeStroke ?: return false
+                        val last = cur.lastOrNull()
+                        if (last == null || hypot(event.x - last.first, event.y - last.second) >= 4f * d) {
+                            cur.add(event.x to event.y)
+                        }
+                    }
+                    invalidate()
+                    return true
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    synchronized(recordedPxStrokes) {
+                        activeStroke = null
+                    }
+                    invalidate()
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val snapshot = synchronized(recordedPxStrokes) {
+                recordedPxStrokes.map { it.toList() }
+            }
+            for (stroke in snapshot) {
+                if (stroke.size < 2) continue
+                val path = Path()
+                path.moveTo(stroke[0].first, stroke[0].second)
+                for (i in 1 until stroke.size) {
+                    path.lineTo(stroke[i].first, stroke[i].second)
+                }
+                canvas.drawPath(path, strokePaint)
             }
         }
     }

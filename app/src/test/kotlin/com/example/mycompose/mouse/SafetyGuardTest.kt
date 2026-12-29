@@ -78,4 +78,14 @@ class SafetyGuardTest {
         assertFalse(guard.isGenerationValid(null))
         assertFalse(guard.isGenerationValid(gen4))
     }
+
+    @Test
+    fun deduplicatesRepeatedToolCallIds() {
+        val guard = SafetyGuard()
+        assertTrue(guard.markCallIdIfNew("call_1"))
+        assertFalse(guard.markCallIdIfNew("call_1"))
+        assertTrue(guard.markCallIdIfNew("call_2"))
+        guard.reset()
+        assertTrue(guard.markCallIdIfNew("call_1"))
+    }
 }

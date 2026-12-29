@@ -20,6 +20,7 @@ class AudioStreamer(
     private val onAudioChunk: (pcmBase64: String) -> Unit,
     private val onVoiceActivity: (speaking: Boolean) -> Unit,
     private val onVoiceLevel: (level: Float) -> Unit = {},
+    private val onSpeechStreamEnd: () -> Unit = {},
     private val onError: (String) -> Unit,
 ) : AutoCloseable {
 
@@ -59,22 +60,52 @@ class AudioStreamer(
 
         workerThread = Thread({
             val buffer = ByteArray(CHUNK_BYTES)
+            val preRoll = ArrayDeque<String>(PRE_ROLL_CHUNKS + 1)
             var lastSpeaking = false
+            var streamingSpeech = false
             var lastSpeechAtMs = 0L
             var lastLevelUiAt = 0L
+            var noiseFloor = INITIAL_NOISE_FLOOR_RMS
 
             while (running.get()) {
                 val read = audioRecord.read(buffer, 0, buffer.size)
                 if (read > 0) {
                     val now = SystemClock.elapsedRealtime()
                     val encoded = Base64.encodeToString(buffer, 0, read, Base64.NO_WRAP)
-                    onAudioChunk(encoded)
-
                     val rms = computeRms(buffer, read)
-                    if (rms > VOICE_UI_RMS_THRESHOLD) {
+                    val threshold = (noiseFloor * NOISE_MULTIPLIER).coerceIn(MIN_SPEECH_RMS, MAX_ADAPTIVE_THRESHOLD_RMS)
+                    val voiced = rms > threshold
+                    if (!streamingSpeech && rms < threshold) {
+                        noiseFloor = (noiseFloor * 0.95 + rms * 0.05).coerceIn(25.0, 180.0)
+                    }
+
+                    if (voiced) {
                         lastSpeechAtMs = now
                     }
-                    val speaking = rms > VOICE_UI_RMS_THRESHOLD || (lastSpeaking && now - lastSpeechAtMs < UI_HOLD_MS)
+                    val speaking = voiced || (lastSpeaking && now - lastSpeechAtMs < UI_HOLD_MS)
+
+                    if (voiced) {
+                        if (!streamingSpeech) {
+                            streamingSpeech = true
+                            // Flush recent pre-roll chunks so initial syllables are never clipped.
+                            while (preRoll.isNotEmpty()) {
+                                onAudioChunk(preRoll.removeFirst())
+                            }
+                        }
+                        onAudioChunk(encoded)
+                    } else if (streamingSpeech) {
+                        if (now - lastSpeechAtMs < SPEECH_END_HANGOVER_MS) {
+                            onAudioChunk(encoded)
+                        } else {
+                            streamingSpeech = false
+                            onSpeechStreamEnd()
+                        }
+                    } else {
+                        if (preRoll.size >= PRE_ROLL_CHUNKS) {
+                            preRoll.removeFirst()
+                        }
+                        preRoll.addLast(encoded)
+                    }
 
                     if (now - lastLevelUiAt >= UI_LEVEL_INTERVAL_MS) {
                         lastLevelUiAt = now
@@ -155,8 +186,13 @@ class AudioStreamer(
         const val SAMPLE_RATE = 16_000
         // 20 ms per chunk at 16 kHz 16-bit mono = 640 bytes
         private const val CHUNK_BYTES = 640
+        private const val PRE_ROLL_CHUNKS = 7
+        private const val SPEECH_END_HANGOVER_MS = 420L
         private const val UI_HOLD_MS = 140L
         private const val UI_LEVEL_INTERVAL_MS = 65L
-        private const val VOICE_UI_RMS_THRESHOLD = 160.0
+        private const val INITIAL_NOISE_FLOOR_RMS = 65.0
+        private const val NOISE_MULTIPLIER = 2.2
+        private const val MIN_SPEECH_RMS = 115.0
+        private const val MAX_ADAPTIVE_THRESHOLD_RMS = 380.0
     }
 }

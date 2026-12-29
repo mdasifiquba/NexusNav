@@ -73,6 +73,19 @@ class GeminiLiveProtocolTest {
                     "tap",
                     "long_press",
                     "swipe",
+                    "draw_strokes",
+                    "draw_shape",
+                    "copy_visible_drawing",
+                    "tic_tac_toe_move",
+                    "start_teaching",
+                    "finish_teaching",
+                    "mimic_task",
+                    "execute_autonomous_goal",
+                    "batch_actions",
+                    "wait_ms",
+                    "wait_for_ui",
+                    "read_clipboard",
+                    "set_clipboard",
                     "scroll",
                     "start_auto_scroll",
                     "stop_auto_scroll",
@@ -266,6 +279,192 @@ class GeminiLiveProtocolTest {
         assertEquals(
             GeminiLiveProtocol.ValidatedAction.ReadScreenText,
             GeminiLiveProtocol.parseAndValidateToolCall(validRead).getOrThrow(),
+        )
+
+        val fastTap = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok7",
+            name = "tap",
+            args = JSONObject().put("x", 300).put("y", 400).put("fast", true),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.Tap(300, 400, null, fast = true),
+            GeminiLiveProtocol.parseAndValidateToolCall(fastTap).getOrThrow(),
+        )
+
+        val drawStrokesObj = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok8",
+            name = "draw_strokes",
+            args = JSONObject()
+                .put(
+                    "strokes",
+                    JSONArray()
+                        .put(
+                            JSONArray()
+                                .put(JSONObject().put("x", 400).put("y", 300))
+                                .put(JSONObject().put("x", 500).put("y", 350))
+                                .put(JSONObject().put("x", 600).put("y", 300)),
+                        )
+                        .put(
+                            JSONArray()
+                                .put(JSONArray().put(450).put(400))
+                                .put(JSONArray().put(550).put(400)),
+                        ),
+                )
+                .put("pause_between_ms", 40),
+        )
+        val parsedDraw = GeminiLiveProtocol.parseAndValidateToolCall(drawStrokesObj).getOrThrow()
+            as GeminiLiveProtocol.ValidatedAction.DrawStrokes
+        assertEquals(2, parsedDraw.strokes.size)
+        assertEquals(3, parsedDraw.strokes[0].size)
+        assertEquals(400 to 300, parsedDraw.strokes[0][0])
+        assertEquals(450 to 400, parsedDraw.strokes[1][0])
+        assertEquals(40L, parsedDraw.pauseBetweenMs)
+
+        val badDraw = GeminiLiveProtocol.ToolCallRequest(
+            id = "bad_draw",
+            name = "draw_strokes",
+            args = JSONObject().put("strokes", JSONArray()),
+        )
+        assertTrue(GeminiLiveProtocol.parseAndValidateToolCall(badDraw).isFailure)
+
+        val batchReq = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok9",
+            name = "batch_actions",
+            args = JSONObject().put(
+                "steps",
+                JSONArray()
+                    .put(JSONObject().put("action", "tap").put("x", 100).put("y", 200))
+                    .put(JSONObject().put("action", "wait").put("duration_ms", 120))
+                    .put(
+                        JSONObject()
+                            .put("action", "swipe")
+                            .put("from_x", 500)
+                            .put("from_y", 700)
+                            .put("to_x", 500)
+                            .put("to_y", 300)
+                            .put("duration_ms", 80),
+                    ),
+            ),
+        )
+        val parsedBatch = GeminiLiveProtocol.parseAndValidateToolCall(batchReq).getOrThrow()
+            as GeminiLiveProtocol.ValidatedAction.BatchActions
+        assertEquals(3, parsedBatch.steps.size)
+        assertEquals(GeminiLiveProtocol.ValidatedAction.BatchStep.Tap(100, 200), parsedBatch.steps[0])
+
+        val waitReq = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok10",
+            name = "wait_ms",
+            args = JSONObject().put("duration_ms", 900),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.WaitMs(900L),
+            GeminiLiveProtocol.parseAndValidateToolCall(waitReq).getOrThrow(),
+        )
+
+        val shapeReq = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok11",
+            name = "draw_shape",
+            args = JSONObject().put("shape", "billi").put("cx", 500).put("cy", 520).put("size", 320),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.DrawShape("cat", 500, 520, 320, null),
+            GeminiLiveProtocol.parseAndValidateToolCall(shapeReq).getOrThrow(),
+        )
+
+        val waitUiReq = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok12",
+            name = "wait_for_ui",
+            args = JSONObject().put("appear_text", "Save").put("disappear_text", "Removing").put("timeout_ms", 8000),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.WaitForUi("Save", "Removing", 8000L),
+            GeminiLiveProtocol.parseAndValidateToolCall(waitUiReq).getOrThrow(),
+        )
+
+        val clipSet = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok13",
+            name = "set_clipboard",
+            args = JSONObject().put("text", "hello nexusnav"),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.SetClipboard("hello nexusnav"),
+            GeminiLiveProtocol.parseAndValidateToolCall(clipSet).getOrThrow(),
+        )
+
+        val splitKey = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok14",
+            name = "press_key",
+            args = JSONObject().put("key", "split_screen"),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.PressKey("split_screen", null),
+            GeminiLiveProtocol.parseAndValidateToolCall(splitKey).getOrThrow(),
+        )
+
+        val copyDrawReq = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok15",
+            name = "copy_visible_drawing",
+            args = JSONObject()
+                .put("src_left", 100)
+                .put("src_top", 100)
+                .put("src_right", 900)
+                .put("src_bottom", 480)
+                .put("save_as_title", "My Tree"),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.CopyVisibleDrawing(
+                100, 100, 900, 480,
+                120, 220, 880, 840,
+                "My Tree", true, null,
+            ),
+            GeminiLiveProtocol.parseAndValidateToolCall(copyDrawReq).getOrThrow(),
+        )
+
+        val tttReq = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok16",
+            name = "tic_tac_toe_move",
+            args = JSONObject().put("ai_mark", "X").put("board", "OO       ").put("action_mode", "draw"),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.TicTacToeMove('X', "OO       ", "draw", null, null, null, null, null),
+            GeminiLiveProtocol.parseAndValidateToolCall(tttReq).getOrThrow(),
+        )
+
+        val teachStart = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok17",
+            name = "start_teaching",
+            args = JSONObject().put("title", "Cat Sketch").put("mode", "draw"),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.StartTeaching("Cat Sketch", "draw"),
+            GeminiLiveProtocol.parseAndValidateToolCall(teachStart).getOrThrow(),
+        )
+
+        val mimicReq = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok18",
+            name = "mimic_task",
+            args = JSONObject().put("title", "Cat Sketch"),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.MimicTask("Cat Sketch", null, null, null, null, null),
+            GeminiLiveProtocol.parseAndValidateToolCall(mimicReq).getOrThrow(),
+        )
+
+        val autoGoalReq = GeminiLiveProtocol.ToolCallRequest(
+            id = "ok19",
+            name = "execute_autonomous_goal",
+            args = JSONObject()
+                .put("goal", "Open Settings and enable Dark theme")
+                .put("max_steps", 14)
+                .put("save_as_title", "Enable Dark Theme"),
+        )
+        assertEquals(
+            GeminiLiveProtocol.ValidatedAction.ExecuteAutonomousGoal(
+                "Open Settings and enable Dark theme",
+                14,
+                "Enable Dark Theme",
+            ),
+            GeminiLiveProtocol.parseAndValidateToolCall(autoGoalReq).getOrThrow(),
         )
     }
 }

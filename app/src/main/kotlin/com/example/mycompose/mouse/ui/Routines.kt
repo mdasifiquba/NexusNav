@@ -212,7 +212,11 @@ fun RoutinesScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = routine.title,
+                            text = if (routine.steps.isNotEmpty()) {
+                                "${routine.title}  •  Mimic (${routine.steps.size})"
+                            } else {
+                                routine.title
+                            },
                             color = JoyridePalette.Ink,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,

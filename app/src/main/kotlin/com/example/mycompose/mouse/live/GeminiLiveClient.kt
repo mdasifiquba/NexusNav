@@ -135,6 +135,12 @@ class GeminiLiveClient(
         return webSocket?.send(payload) == true
     }
 
+    fun sendAudioStreamEnd(): Boolean {
+        if (!isReady()) return false
+        val payload = """{"realtimeInput":{"audioStreamEnd":true}}"""
+        return webSocket?.send(payload) == true
+    }
+
     fun sendScreenFrame(jpegBase64: String): Boolean {
         if (!canSendVideoFrame()) return false
         val payload = """{"realtimeInput":{"video":{"mimeType":"image/jpeg","data":"$jpegBase64"}}}"""
@@ -157,6 +163,12 @@ class GeminiLiveClient(
         return webSocket?.send(payload) == true
     }
 
+    fun sendSteeringContext(note: String): Boolean {
+        if (!isReady() || note.isBlank()) return false
+        val payload = GeminiLiveProtocol.buildSteeringContextMessage(note).toString()
+        return webSocket?.send(payload) == true
+    }
+
     fun sendToolResponse(
         callId: String,
         name: String,
@@ -167,6 +179,7 @@ class GeminiLiveClient(
         screenHeight: Int,
         focusedApp: String?,
         uiElementsSummary: String? = null,
+        userSteering: String? = null,
     ): Boolean {
         if (closed.get()) return false
         val payload = GeminiLiveProtocol.buildToolResponse(
@@ -179,6 +192,7 @@ class GeminiLiveClient(
             screenHeight = screenHeight,
             focusedApp = focusedApp,
             uiElementsSummary = uiElementsSummary,
+            userSteering = userSteering,
         ).toString()
         return webSocket?.send(payload) == true
     }
@@ -193,6 +207,6 @@ class GeminiLiveClient(
 
     companion object {
         private const val TAG = "MouseLiveClient"
-        private const val MAX_VIDEO_BACKLOG_BYTES = 16_000L
+        private const val MAX_VIDEO_BACKLOG_BYTES = 20_000L
     }
 }

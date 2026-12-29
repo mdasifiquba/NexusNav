@@ -67,23 +67,43 @@ class WindowTracker(private val service: AccessibilityService) {
             imeBinding = null
         }
 
-        val root = focused.root
+        var root = focused.root
         if (focused.type != AccessibilityWindowInfo.TYPE_APPLICATION && root == null) {
             return null
         }
 
         val binding = if (root == null) {
-            val bound = imeBinding ?: return null
-            val ime = service.inputMethod ?: return null
-            val info = ime.currentInputEditorInfo ?: return null
-            if (!focused.isActive ||
-                !ime.currentInputStarted ||
-                ime.currentInputConnection == null ||
-                !bound.matches(focused.id, info.packageName, info.inputType)
-            ) {
-                return null
+            val bound = imeBinding
+            if (bound != null) {
+                val ime = service.inputMethod ?: return null
+                val info = ime.currentInputEditorInfo ?: return null
+                if (!focused.isActive ||
+                    !ime.currentInputStarted ||
+                    ime.currentInputConnection == null ||
+                    !bound.matches(focused.id, info.packageName, info.inputType)
+                ) {
+                    return null
+                }
+                bound
+            } else {
+                // Fullscreen games / custom surfaces may have focused TYPE_APPLICATION with root == null.
+                val fallbackRoot = service.rootInActiveWindow
+                if (fallbackRoot != null) {
+                    root = fallbackRoot
+                    null
+                } else if (focused.isActive) {
+                    val keyboardId = allWindows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.id
+                    return Target(
+                        windowId = focused.id,
+                        packageName = "application",
+                        keyboardWindowId = keyboardId,
+                        editableNode = null,
+                        imeBinding = null,
+                    )
+                } else {
+                    return null
+                }
             }
-            bound
         } else {
             null
         }

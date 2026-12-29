@@ -5,6 +5,7 @@ import android.accessibilityservice.InputMethod
 import android.content.Intent
 import android.view.accessibility.AccessibilityEvent
 import android.view.inputmethod.EditorInfo
+import com.example.mycompose.mouse.auth.ApiKeyStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -16,6 +17,9 @@ class ControlAccessibilityService : AccessibilityService() {
 
     interface SessionBridge {
         fun onUserTouchInteraction()
+        fun onUserTouchEnded() {}
+        fun onUserViewClicked(packageName: String?, label: String?, bounds: android.graphics.Rect) {}
+        fun onUserTextChanged(packageName: String?, text: String?) {}
         fun onAccessibilityObserved()
         fun onAccessibilityDisconnected()
     }
@@ -26,19 +30,51 @@ class ControlAccessibilityService : AccessibilityService() {
     @Volatile
     var sessionBridge: SessionBridge? = null
 
+    private var floatingLauncher: FloatingLauncherOverlay? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         windowTracker = WindowTracker(this)
         instance = this
         connectedFlow.value = true
+        floatingLauncher = FloatingLauncherOverlay(this, ApiKeyStore(this))
+    }
+
+    fun refreshFloatingLauncher() {
+        floatingLauncher?.refresh()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         val bridge = sessionBridge ?: return
         when (event.eventType) {
             AccessibilityEvent.TYPE_TOUCH_INTERACTION_START -> {
+                if (floatingLauncher?.isInteracting() == true) return
                 bridge.onUserTouchInteraction()
                 bridge.onAccessibilityObserved()
+            }
+            AccessibilityEvent.TYPE_TOUCH_INTERACTION_END -> {
+                bridge.onUserTouchEnded()
+            }
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                val src = event.source
+                val pkg = event.packageName?.toString()
+                if (pkg != packageName) {
+                    val rect = android.graphics.Rect()
+                    src?.getBoundsInScreen(rect)
+                    val label = src?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: src?.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: event.text?.firstOrNull()?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                    bridge.onUserViewClicked(pkg, label, rect)
+                }
+            }
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> {
+                val pkg = event.packageName?.toString()
+                if (pkg != packageName) {
+                    val txt = event.text?.joinToString("")?.trim()
+                    if (!txt.isNullOrEmpty()) {
+                        bridge.onUserTextChanged(pkg, txt)
+                    }
+                }
             }
             AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             AccessibilityEvent.TYPE_WINDOWS_CHANGED -> {
@@ -67,6 +103,8 @@ class ControlAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        floatingLauncher?.close()
+        floatingLauncher = null
         windowTracker.clearBinding()
         sessionBridge?.onAccessibilityDisconnected()
         sessionBridge = null

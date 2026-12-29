@@ -120,6 +120,7 @@ class MainActivity : ComponentActivity() {
     private var pendingStart by mutableStateOf(false)
     private var pendingRoutinePrompt by mutableStateOf("")
     private var widgetStartRequested = false
+    private var stayInCurrentAppRequested = false
     private var localHintMessage by mutableStateOf("")
 
     private val micPermissionLauncher = registerForActivityResult(
@@ -141,7 +142,9 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         val shouldStart = pendingStart
+        val stayInApp = stayInCurrentAppRequested
         pendingStart = false
+        stayInCurrentAppRequested = false
         if (shouldStart && result.resultCode == RESULT_OK && result.data != null) {
             if (ControlAccessibilityService.instance == null) {
                 localHintMessage = getString(R.string.controls_timeout)
@@ -151,11 +154,18 @@ class MainActivity : ComponentActivity() {
                 .putExtra(LiveSessionService.EXTRA_PROJECTION_CODE, result.resultCode)
                 .putExtra(LiveSessionService.EXTRA_PROJECTION_DATA, result.data)
                 .putExtra(LiveSessionService.EXTRA_ROUTINE_PROMPT, pendingRoutinePrompt)
+                .putExtra(LiveSessionService.EXTRA_STAY_IN_CURRENT_APP, stayInApp)
             pendingRoutinePrompt = ""
             startForegroundService(intent)
+            if (stayInApp) {
+                moveTaskToBack(true)
+            }
         } else if (shouldStart) {
             pendingRoutinePrompt = ""
             localHintMessage = "Screen sharing cancelled."
+            if (stayInApp) {
+                moveTaskToBack(true)
+            }
         }
     }
 
@@ -163,6 +173,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         widgetStartRequested = isWidgetStart(intent)
+        stayInCurrentAppRequested = widgetStartRequested &&
+            intent?.getBooleanExtra(EXTRA_STAY_IN_APP, false) == true
 
         currentPage = savedInstanceState?.getString("current_page")?.let {
             runCatching { Page.valueOf(it) }.getOrNull()
@@ -229,14 +241,17 @@ class MainActivity : ComponentActivity() {
                             showBackButton = true,
                             primaryLabel = "Save & Continue",
                             onBack = { currentPage = Page.WELCOME },
-                            onClearKey = {
-                                keyStore.clearApiKey()
+                            onClearKey = { p ->
+                                keyStore.clearApiKey(p)
                                 resumeTrigger++
                             },
+                            onLookupKey = { p -> keyStore.hasApiKey(p) to keyStore.maskedKeyPreview(p) },
+                            onLookupRawKey = { p -> keyStore.getApiKey(p) },
                             onSave = { newKey, config, cursor ->
-                                if (newKey != null) keyStore.saveApiKey(newKey)
+                                if (newKey != null) keyStore.saveApiKey(newKey, config.provider)
                                 keyStore.saveLiveConfig(config)
                                 keyStore.saveCursorConfig(cursor)
+                                ControlAccessibilityService.instance?.refreshFloatingLauncher()
                                 resumeTrigger++
                                 currentPage = if (keyStore.isSetupFinished()) Page.HOME else Page.ACCESS
                             },
@@ -265,7 +280,8 @@ class MainActivity : ComponentActivity() {
                             hasApiKey = hasApiKey,
                             micGranted = micGranted,
                             routineCount = savedRoutines.size,
-                            modelId = liveConfig.modelId,
+                            modelId = "${liveConfig.provider.label} · ${liveConfig.modelId}",
+                            providerLabel = liveConfig.provider.label,
                             offerWidgetPin = shouldOfferWidget(sessionStatus),
                             onToggleSession = {
                                 if (sessionStatus != LiveSessionService.Status.IDLE) {
@@ -312,16 +328,19 @@ class MainActivity : ComponentActivity() {
                             showBackButton = true,
                             primaryLabel = "Save Settings",
                             onBack = { currentPage = Page.HOME },
-                            onClearKey = {
-                                keyStore.clearApiKey()
+                            onClearKey = { p ->
+                                keyStore.clearApiKey(p)
                                 resumeTrigger++
                             },
+                            onLookupKey = { p -> keyStore.hasApiKey(p) to keyStore.maskedKeyPreview(p) },
+                            onLookupRawKey = { p -> keyStore.getApiKey(p) },
                             onSave = { newKey, config, cursor ->
-                                if (newKey != null) keyStore.saveApiKey(newKey)
+                                if (newKey != null) keyStore.saveApiKey(newKey, config.provider)
                                 keyStore.saveLiveConfig(config)
                                 keyStore.saveCursorConfig(cursor)
+                                ControlAccessibilityService.instance?.refreshFloatingLauncher()
                                 resumeTrigger++
-                                localHintMessage = "Saved Gemini configuration."
+                                localHintMessage = "Saved ${config.provider.label} configuration."
                                 currentPage = Page.HOME
                             },
                         )
@@ -340,6 +359,10 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         if (isWidgetStart(intent)) {
             widgetStartRequested = true
+            stayInCurrentAppRequested = intent.getBooleanExtra(EXTRA_STAY_IN_APP, false)
+            if (keyStore.hasApiKey() && keyStore.isSetupFinished()) {
+                currentPage = Page.HOME
+            }
         }
     }
 
@@ -481,6 +504,10 @@ class MainActivity : ComponentActivity() {
     private fun isAccessibilityEnabled(resolver: ContentResolver, service: ComponentName): Boolean {
         val enabled = Settings.Secure.getString(resolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
         return enabled?.split(':')?.any { ComponentName.unflattenFromString(it) == service } == true
+    }
+
+    companion object {
+        const val EXTRA_STAY_IN_APP = "mouse_stay_in_app"
     }
 }
 
@@ -763,6 +790,7 @@ private fun HomeScreen(
     micGranted: Boolean,
     routineCount: Int,
     modelId: String,
+    providerLabel: String,
     offerWidgetPin: Boolean,
     onToggleSession: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -980,7 +1008,7 @@ private fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     StatusPill(
-                        label = if (hasApiKey) "Gemini Key" else "No API Key",
+                        label = if (hasApiKey) "$providerLabel Key" else "No API Key",
                         ok = hasApiKey,
                         onClick = onOpenSettings,
                     )

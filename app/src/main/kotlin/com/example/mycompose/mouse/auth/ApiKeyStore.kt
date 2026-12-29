@@ -19,6 +19,28 @@ import javax.crypto.spec.GCMParameterSpec
  */
 class ApiKeyStore(context: Context) {
 
+    enum class CursorAvatar(
+        val label: String,
+        val defaultVoiceName: String,
+        val personaHint: String,
+    ) {
+        ROCKET_POINTER(
+            label = "Rocket Pointer",
+            defaultVoiceName = "Aoede",
+            personaHint = "",
+        ),
+        ALADDIN_GENIE(
+            label = "Genie Character",
+            defaultVoiceName = "Puck",
+            personaHint = "Voice persona: upbeat, warm, playful Genie — energetic, charming, and concise.",
+        ),
+        IRON_MAN(
+            label = "Iron Man",
+            defaultVoiceName = "Charon",
+            personaHint = "Voice persona: sharp, confident, witty Iron Man (Tony Stark) — calm, authoritative, and concise.",
+        ),
+    }
+
     enum class CursorAnimation(val label: String) {
         GENIE_SPARKLES("Genie Rocket"),
         TRAIL("Comet Trail"),
@@ -43,6 +65,8 @@ class ApiKeyStore(context: Context) {
     }
 
     data class CursorConfig(
+        val avatar: CursorAvatar = CursorAvatar.ALADDIN_GENIE,
+        val voiceName: String = VOICE_AUTO,
         val animation: CursorAnimation = CursorAnimation.GENIE_SPARKLES,
         val color: CursorColor = CursorColor.BLUE,
         val size: CursorSize = CursorSize.MEDIUM,
@@ -50,7 +74,51 @@ class ApiKeyStore(context: Context) {
         val idleSway: Boolean = true,
         val tapPulse: Boolean = true,
         val dynamicSize: Boolean = true,
-    )
+        val floatingButtonEnabled: Boolean = true,
+    ) {
+        fun resolvedVoiceName(): String =
+            if (voiceName.isBlank() || voiceName == VOICE_AUTO) avatar.defaultVoiceName else voiceName
+    }
+
+    enum class Provider(
+        val id: String,
+        val label: String,
+        val defaultModel: String,
+        val defaultBaseUrl: String,
+        val suggestedModels: List<String>,
+        val keyHint: String,
+    ) {
+        GEMINI_LIVE(
+            id = "gemini_live",
+            label = "Gemini Live",
+            defaultModel = DEFAULT_MODEL_ID,
+            defaultBaseUrl = "",
+            suggestedModels = SUGGESTED_MODELS,
+            keyHint = "AIza...",
+        ),
+        OPENAI_COMPATIBLE(
+            id = "openai",
+            label = "OpenAI / Compatible",
+            defaultModel = "gpt-4o-mini",
+            defaultBaseUrl = "https://api.openai.com/v1",
+            suggestedModels = listOf("gpt-4o-mini", "gpt-4o", "google/gemini-2.5-flash"),
+            keyHint = "sk-...",
+        ),
+        ANTHROPIC(
+            id = "anthropic",
+            label = "Anthropic Claude",
+            defaultModel = "claude-3-7-sonnet-latest",
+            defaultBaseUrl = "https://api.anthropic.com/v1",
+            suggestedModels = listOf("claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"),
+            keyHint = "sk-ant-...",
+        ),
+        ;
+
+        companion object {
+            fun fromId(raw: String?): Provider =
+                entries.firstOrNull { it.id == raw } ?: GEMINI_LIVE
+        }
+    }
 
     data class LiveConfig(
         val modelId: String = DEFAULT_MODEL_ID,
@@ -58,18 +126,21 @@ class ApiKeyStore(context: Context) {
         val language: String = DEFAULT_LANGUAGE,
         val maxSessionMinutes: Int = DEFAULT_MAX_SESSION_MINUTES,
         val vadIgnoreRoomNoise: Boolean = false,
+        val provider: Provider = Provider.GEMINI_LIVE,
+        val baseUrl: String = "",
     )
 
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun hasApiKey(): Boolean = !getApiKey().isNullOrBlank()
+    fun hasApiKey(provider: Provider = getLiveConfig().provider): Boolean =
+        !getApiKey(provider).isNullOrBlank()
 
-    fun saveApiKey(rawKey: String) {
+    fun saveApiKey(rawKey: String, provider: Provider = getLiveConfig().provider) {
         val trimmed = rawKey.trim()
         if (trimmed.isEmpty()) {
-            clearApiKey()
+            clearApiKey(provider)
             return
         }
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -77,15 +148,21 @@ class ApiKeyStore(context: Context) {
         val iv = cipher.iv
         val encrypted = cipher.doFinal(trimmed.toByteArray(StandardCharsets.UTF_8))
 
+        val (ivKey, cipherKey) = keyPrefsFor(provider)
         prefs.edit()
-            .putString(KEY_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
-            .putString(KEY_CIPHER, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            .putString(ivKey, Base64.encodeToString(iv, Base64.NO_WRAP))
+            .putString(cipherKey, Base64.encodeToString(encrypted, Base64.NO_WRAP))
             .apply()
     }
 
-    fun getApiKey(): String? {
-        val ivEncoded = prefs.getString(KEY_IV, null) ?: return null
-        val cipherEncoded = prefs.getString(KEY_CIPHER, null) ?: return null
+    fun getApiKey(provider: Provider = getLiveConfig().provider): String? {
+        val (ivKey, cipherKey) = keyPrefsFor(provider)
+        val ivEncoded = prefs.getString(ivKey, null)
+            ?: if (provider == Provider.GEMINI_LIVE) prefs.getString(KEY_IV, null) else null
+            ?: return null
+        val cipherEncoded = prefs.getString(cipherKey, null)
+            ?: if (provider == Provider.GEMINI_LIVE) prefs.getString(KEY_CIPHER, null) else null
+            ?: return null
         return runCatching {
             val iv = Base64.decode(ivEncoded, Base64.NO_WRAP)
             val encrypted = Base64.decode(cipherEncoded, Base64.NO_WRAP)
@@ -95,21 +172,32 @@ class ApiKeyStore(context: Context) {
         }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
-    fun clearApiKey() {
-        prefs.edit()
-            .remove(KEY_IV)
-            .remove(KEY_CIPHER)
-            .apply()
+    fun clearApiKey(provider: Provider = getLiveConfig().provider) {
+        val (ivKey, cipherKey) = keyPrefsFor(provider)
+        val editor = prefs.edit().remove(ivKey).remove(cipherKey)
+        if (provider == Provider.GEMINI_LIVE) {
+            editor.remove(KEY_IV).remove(KEY_CIPHER)
+        }
+        editor.apply()
     }
 
-    fun maskedKeyPreview(): String {
-        val key = getApiKey() ?: return ""
+    fun maskedKeyPreview(provider: Provider = getLiveConfig().provider): String {
+        val key = getApiKey(provider) ?: return ""
         return if (key.length <= 8) "••••••••" else "${key.take(4)}••••${key.takeLast(4)}"
     }
 
+    private fun keyPrefsFor(provider: Provider): Pair<String, String> =
+        if (provider == Provider.GEMINI_LIVE) {
+            KEY_IV to KEY_CIPHER
+        } else {
+            "api_key_iv_${provider.id}" to "api_key_cipher_${provider.id}"
+        }
+
     fun getLiveConfig(): LiveConfig {
-        val model = prefs.getString(KEY_MODEL_ID, DEFAULT_MODEL_ID)?.takeIf { it.isNotBlank() }
-            ?: DEFAULT_MODEL_ID
+        val provider = Provider.fromId(prefs.getString(KEY_PROVIDER, Provider.GEMINI_LIVE.id))
+        val model = prefs.getString(KEY_MODEL_ID, provider.defaultModel)?.takeIf { it.isNotBlank() }
+            ?: provider.defaultModel
+        val baseUrl = prefs.getString(KEY_BASE_URL, provider.defaultBaseUrl).orEmpty()
         val prompt = prefs.getString(KEY_SYSTEM_PROMPT, "").orEmpty()
         val language = prefs.getString(KEY_LANGUAGE, DEFAULT_LANGUAGE)?.takeIf { it.isNotBlank() }
             ?: DEFAULT_LANGUAGE
@@ -122,12 +210,16 @@ class ApiKeyStore(context: Context) {
             language = language,
             maxSessionMinutes = timeout,
             vadIgnoreRoomNoise = vadIgnoreNoise,
+            provider = provider,
+            baseUrl = baseUrl,
         )
     }
 
     fun saveLiveConfig(config: LiveConfig) {
         prefs.edit()
-            .putString(KEY_MODEL_ID, config.modelId.trim().ifEmpty { DEFAULT_MODEL_ID })
+            .putString(KEY_PROVIDER, config.provider.id)
+            .putString(KEY_BASE_URL, config.baseUrl.trim())
+            .putString(KEY_MODEL_ID, config.modelId.trim().ifEmpty { config.provider.defaultModel })
             .putString(KEY_SYSTEM_PROMPT, config.systemPrompt.trim())
             .putString(KEY_LANGUAGE, config.language.trim().ifEmpty { DEFAULT_LANGUAGE })
             .putInt(
@@ -139,6 +231,11 @@ class ApiKeyStore(context: Context) {
     }
 
     fun getCursorConfig(): CursorConfig {
+        val avatar = prefs.getString(KEY_CURSOR_AVATAR, null)?.let {
+            runCatching { CursorAvatar.valueOf(it) }.getOrNull()
+        } ?: CursorAvatar.ALADDIN_GENIE
+        val voiceName = prefs.getString(KEY_CURSOR_VOICE, VOICE_AUTO)?.takeIf { it.isNotBlank() }
+            ?: VOICE_AUTO
         val anim = prefs.getString(KEY_CURSOR_ANIM, null)?.let {
             runCatching { CursorAnimation.valueOf(it) }.getOrNull()
         } ?: CursorAnimation.GENIE_SPARKLES
@@ -152,7 +249,10 @@ class ApiKeyStore(context: Context) {
         val sway = prefs.getBoolean(KEY_CURSOR_SWAY, true)
         val pulse = prefs.getBoolean(KEY_CURSOR_PULSE, true)
         val dynamicSize = prefs.getBoolean(KEY_CURSOR_AUTO_SIZE, true)
+        val floatingEnabled = prefs.getBoolean(KEY_FLOATING_BUTTON_ENABLED, true)
         return CursorConfig(
+            avatar = avatar,
+            voiceName = voiceName,
             animation = anim,
             color = color,
             size = size,
@@ -160,11 +260,14 @@ class ApiKeyStore(context: Context) {
             idleSway = sway,
             tapPulse = pulse,
             dynamicSize = dynamicSize,
+            floatingButtonEnabled = floatingEnabled,
         )
     }
 
     fun saveCursorConfig(config: CursorConfig) {
         prefs.edit()
+            .putString(KEY_CURSOR_AVATAR, config.avatar.name)
+            .putString(KEY_CURSOR_VOICE, config.voiceName.trim().ifEmpty { VOICE_AUTO })
             .putString(KEY_CURSOR_ANIM, config.animation.name)
             .putString(KEY_CURSOR_COLOR, config.color.name)
             .putString(KEY_CURSOR_SIZE, config.size.name)
@@ -172,6 +275,20 @@ class ApiKeyStore(context: Context) {
             .putBoolean(KEY_CURSOR_SWAY, config.idleSway)
             .putBoolean(KEY_CURSOR_PULSE, config.tapPulse)
             .putBoolean(KEY_CURSOR_AUTO_SIZE, config.dynamicSize)
+            .putBoolean(KEY_FLOATING_BUTTON_ENABLED, config.floatingButtonEnabled)
+            .apply()
+    }
+
+    fun getFloatingButtonPosition(): Pair<Boolean, Float> {
+        val onRight = prefs.getBoolean(KEY_FLOATING_ON_RIGHT, true)
+        val yRatio = prefs.getFloat(KEY_FLOATING_Y_RATIO, 0.42f).coerceIn(0.08f, 0.85f)
+        return onRight to yRatio
+    }
+
+    fun saveFloatingButtonPosition(onRight: Boolean, yRatio: Float) {
+        prefs.edit()
+            .putBoolean(KEY_FLOATING_ON_RIGHT, onRight)
+            .putFloat(KEY_FLOATING_Y_RATIO, yRatio.coerceIn(0.08f, 0.85f))
             .apply()
     }
 
@@ -234,11 +351,15 @@ class ApiKeyStore(context: Context) {
         private const val PREFS_NAME = "mouse_secure_prefs"
         private const val KEY_IV = "api_key_iv"
         private const val KEY_CIPHER = "api_key_cipher"
+        private const val KEY_PROVIDER = "live_provider"
+        private const val KEY_BASE_URL = "live_base_url"
         private const val KEY_MODEL_ID = "live_model_id"
         private const val KEY_SYSTEM_PROMPT = "live_system_prompt"
         private const val KEY_LANGUAGE = "live_language"
         private const val KEY_MAX_MINUTES = "live_max_minutes"
         private const val KEY_VAD_IGNORE_NOISE = "live_vad_ignore_noise_v2"
+        private const val KEY_CURSOR_AVATAR = "cursor_avatar"
+        private const val KEY_CURSOR_VOICE = "cursor_voice"
         private const val KEY_CURSOR_ANIM = "cursor_anim"
         private const val KEY_CURSOR_COLOR = "cursor_color"
         private const val KEY_CURSOR_SIZE = "cursor_size"
@@ -246,6 +367,9 @@ class ApiKeyStore(context: Context) {
         private const val KEY_CURSOR_SWAY = "cursor_sway"
         private const val KEY_CURSOR_PULSE = "cursor_pulse"
         private const val KEY_CURSOR_AUTO_SIZE = "cursor_auto_size"
+        private const val KEY_FLOATING_BUTTON_ENABLED = "floating_button_enabled"
+        private const val KEY_FLOATING_ON_RIGHT = "floating_button_on_right"
+        private const val KEY_FLOATING_Y_RATIO = "floating_button_y_ratio"
         private const val KEY_WELCOMED = "setup_welcomed"
         private const val KEY_SETUP_FINISHED = "setup_finished"
         private const val KEY_WIDGET_OFFERED = "widget_offered"
@@ -253,9 +377,20 @@ class ApiKeyStore(context: Context) {
 
         const val DEFAULT_MODEL_ID = "gemini-2.5-flash-native-audio-preview-12-2025"
         const val DEFAULT_LANGUAGE = "Auto (User's spoken language)"
+        const val VOICE_AUTO = "Auto"
         const val DEFAULT_MAX_SESSION_MINUTES = 10
         const val MIN_SESSION_MINUTES = 1
         const val MAX_SESSION_MINUTES = 30
+
+        val SUGGESTED_VOICES = listOf(
+            VOICE_AUTO to "Auto (Character Match)",
+            "Puck" to "Puck (Genie / Playful Male)",
+            "Charon" to "Charon (Iron Man / Deep Male)",
+            "Orus" to "Orus (Firm Male)",
+            "Fenrir" to "Fenrir (Energetic Male)",
+            "Aoede" to "Aoede (Breezy Female)",
+            "Kore" to "Kore (Firm Female)",
+        )
 
         val SUGGESTED_MODELS = listOf(
             "gemini-2.5-flash-native-audio-preview-12-2025",

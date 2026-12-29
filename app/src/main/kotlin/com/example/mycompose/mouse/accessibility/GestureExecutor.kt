@@ -4,8 +4,11 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.accessibilityservice.GestureDescription.StrokeDescription
 import android.app.SearchManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Path
+import android.graphics.PathMeasure
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -15,6 +18,7 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
+import com.example.mycompose.mouse.auth.RoutineStore
 import com.example.mycompose.mouse.live.GeminiLiveProtocol
 
 /**
@@ -43,7 +47,133 @@ class GestureExecutor(
     private var autoScrollToken = 0L
     private var autoScrollPackage: String? = null
 
+    @Volatile
+    private var executionToken = 0L
+
     private val main = Handler(Looper.getMainLooper())
+
+    fun cancelOngoingExecution() {
+        executionToken++
+        stopAutoScroll()
+    }
+
+    fun installedAppLabels(): List<String> =
+        (cachedApps ?: queryInstalledLauncherApps().also { cachedApps = it }).map { it.label }
+
+    fun resolveAppLabelForPackage(packageName: String?): String? {
+        if (packageName.isNullOrBlank()) return null
+        val apps = cachedApps ?: queryInstalledLauncherApps().also { cachedApps = it }
+        return apps.firstOrNull { it.packageName == packageName }?.label
+    }
+
+    fun executeStrokeSpecsAsync(
+        specs: List<ShapeGenerator.StrokeSpec>,
+        pauseBetweenMs: Long = 55L,
+        expectedGen: Long? = null,
+        onComplete: (ExecutionResult) -> Unit,
+    ) {
+        main.post {
+            refreshTargetAndBounds()
+            if (!safetyGuard.isGenerationValid(expectedGen)) {
+                onComplete(ExecutionResult(false, "Rejected stale drawing strokes"))
+            } else {
+                executeStrokeSpecs(
+                    specs = specs,
+                    strokeDurationMs = null,
+                    pauseBetweenMs = pauseBetweenMs,
+                    expectedGen = expectedGen,
+                    onComplete = onComplete,
+                )
+            }
+        }
+    }
+
+    fun executeRecordedStepsAsync(
+        steps: List<RoutineStore.RecordedStep>,
+        onComplete: (ExecutionResult) -> Unit,
+    ) {
+        if (steps.isEmpty()) {
+            onComplete(ExecutionResult(false, "No recorded steps to replay"))
+            return
+        }
+        val token = executionToken
+        fun runNext(idx: Int) {
+            if (token != executionToken) {
+                onComplete(ExecutionResult(false, "Mimic replay interrupted at step $idx"))
+                return
+            }
+            if (idx >= steps.size) {
+                onComplete(ExecutionResult(true, "Mimicked ${steps.size} step(s)"))
+                return
+            }
+            val step = steps[idx]
+            when (step) {
+                is RoutineStore.RecordedStep.Wait -> {
+                    main.postDelayed({ runNext(idx + 1) }, step.durationMs)
+                }
+                is RoutineStore.RecordedStep.DrawStrokes -> {
+                    executeStrokeSpecsAsync(
+                        specs = step.strokes.map { ShapeGenerator.StrokeSpec(it, step.smooth) },
+                        pauseBetweenMs = 55L,
+                        expectedGen = null,
+                    ) { res ->
+                        if (!res.success) onComplete(res) else runNext(idx + 1)
+                    }
+                }
+                is RoutineStore.RecordedStep.Tap -> {
+                    execute(GeminiLiveProtocol.ValidatedAction.Tap(step.x, step.y, null, fast = true)) { res ->
+                        if (!res.success) onComplete(res) else runNext(idx + 1)
+                    }
+                }
+                is RoutineStore.RecordedStep.TapElement -> {
+                    val snapshot = uiTreeExtractor.capture(service, safetyGuard.screenWidth, safetyGuard.screenHeight)
+                    val matched = snapshot.findBestMatch(step.label)
+                    val tapAction = if (matched != null) {
+                        GeminiLiveProtocol.ValidatedAction.Tap(matched.normX, matched.normY, null, fast = false)
+                    } else {
+                        GeminiLiveProtocol.ValidatedAction.Tap(step.x, step.y, null, fast = false)
+                    }
+                    execute(tapAction) { res ->
+                        if (!res.success) onComplete(res) else main.postDelayed({ runNext(idx + 1) }, 180L)
+                    }
+                }
+                is RoutineStore.RecordedStep.Swipe -> {
+                    execute(
+                        GeminiLiveProtocol.ValidatedAction.Swipe(
+                            step.fromX,
+                            step.fromY,
+                            step.toX,
+                            step.toY,
+                            step.durationMs,
+                            null,
+                            fast = false,
+                        ),
+                    ) { res ->
+                        if (!res.success) onComplete(res) else runNext(idx + 1)
+                    }
+                }
+                is RoutineStore.RecordedStep.TypeText -> {
+                    execute(GeminiLiveProtocol.ValidatedAction.TypeText(step.text, step.submit, null, null)) { res ->
+                        if (!res.success) onComplete(res) else runNext(idx + 1)
+                    }
+                }
+                is RoutineStore.RecordedStep.OpenApp -> {
+                    execute(GeminiLiveProtocol.ValidatedAction.OpenApp(step.appName)) { res ->
+                        if (!res.success) onComplete(res) else main.postDelayed({ runNext(idx + 1) }, 450L)
+                    }
+                }
+                is RoutineStore.RecordedStep.PressKey -> {
+                    execute(GeminiLiveProtocol.ValidatedAction.PressKey(step.key, null)) { res ->
+                        if (!res.success) onComplete(res) else main.postDelayed({ runNext(idx + 1) }, 180L)
+                    }
+                }
+            }
+        }
+        main.post {
+            refreshTargetAndBounds()
+            runNext(0)
+        }
+    }
 
     fun stopAutoScroll() {
         autoScrollActive = false
@@ -89,6 +219,9 @@ class GestureExecutor(
         val snapshot = uiTreeExtractor.capture(service, safetyGuard.screenWidth, safetyGuard.screenHeight)
         return snapshot.toCompactSummary(maxItems = maxItems)
     }
+
+    fun captureUiSnapshot(): UiTreeExtractor.Snapshot =
+        uiTreeExtractor.capture(service, safetyGuard.screenWidth, safetyGuard.screenHeight)
 
     fun execute(
         action: GeminiLiveProtocol.ValidatedAction,
@@ -235,13 +368,23 @@ class GestureExecutor(
                 ) ?: return onComplete(ExecutionResult(false, "Element #${action.index} coordinates out of bounds"))
 
                 val dispatchedGen = safetyGuard.captureGeneration()
-                overlayManager.movePointerAndArrive(pt.x, pt.y, pressOnArrive = true, durationMs = 140L) {
+                val travelMs = if (action.fast) 0L else 140L
+                val pressMs = if (action.fast) 30L else 45L
+                overlayManager.movePointerAndArrive(pt.x, pt.y, pressOnArrive = true, durationMs = travelMs) {
                     if (safetyGuard.captureGeneration() != dispatchedGen ||
                         !safetyGuard.isGenerationValid(action.generation)
                     ) {
                         onComplete(ExecutionResult(false, "Rejected stale tap_element (screen changed or touched)"))
                     } else {
-                        dispatchStroke(StrokeDescription(pathAt(pt.x, pt.y), 0L, 45L), dispatchedGen, onComplete)
+                        dispatchStroke(StrokeDescription(pathAt(pt.x, pt.y), 0L, pressMs), dispatchedGen) { res ->
+                            if (!res.success && !res.message.contains("Interrupted", ignoreCase = true) &&
+                                performAccessibilityClickAt(element.bounds)
+                            ) {
+                                onComplete(ExecutionResult(true, "Clicked #${element.index} via accessibility fallback"))
+                            } else {
+                                onComplete(res)
+                            }
+                        }
                     }
                 }
             }
@@ -258,13 +401,15 @@ class GestureExecutor(
                 ) ?: return onComplete(ExecutionResult(false, "Tap coordinates out of bounds"))
 
                 val dispatchedGen = safetyGuard.captureGeneration()
-                overlayManager.movePointerAndArrive(pt.x, pt.y, pressOnArrive = true, durationMs = 140L) {
+                val travelMs = if (action.fast) 0L else 140L
+                val pressMs = if (action.fast) 30L else 45L
+                overlayManager.movePointerAndArrive(pt.x, pt.y, pressOnArrive = true, durationMs = travelMs) {
                     if (safetyGuard.captureGeneration() != dispatchedGen ||
                         !safetyGuard.isGenerationValid(action.generation)
                     ) {
                         onComplete(ExecutionResult(false, "Rejected stale tap (screen changed or touched)"))
                     } else {
-                        dispatchStroke(StrokeDescription(pathAt(pt.x, pt.y), 0L, 45L), dispatchedGen, onComplete)
+                        dispatchStroke(StrokeDescription(pathAt(pt.x, pt.y), 0L, pressMs), dispatchedGen, onComplete)
                     }
                 }
             }
@@ -318,7 +463,8 @@ class GestureExecutor(
                     lineTo(end.x, end.y)
                 }
                 val dispatchedGen = safetyGuard.captureGeneration()
-                overlayManager.movePointerAndArrive(start.x, start.y, pressOnArrive = false, durationMs = 110L) {
+                val travelMs = if (action.fast) 0L else 110L
+                overlayManager.movePointerAndArrive(start.x, start.y, pressOnArrive = false, durationMs = travelMs) {
                     if (safetyGuard.captureGeneration() != dispatchedGen ||
                         !safetyGuard.isGenerationValid(action.generation)
                     ) {
@@ -327,6 +473,92 @@ class GestureExecutor(
                         overlayManager.movePointerAndPulse(end.x, end.y, press = false, durationMs = action.durationMs)
                         dispatchStroke(StrokeDescription(path, 0L, action.durationMs), dispatchedGen, onComplete)
                     }
+                }
+            }
+
+            is GeminiLiveProtocol.ValidatedAction.DrawStrokes -> {
+                if (!safetyGuard.isGenerationValid(action.generation)) {
+                    return onComplete(ExecutionResult(false, "Rejected stale draw_strokes"))
+                }
+                executeStrokeSpecs(
+                    specs = action.strokes.map { ShapeGenerator.StrokeSpec(it, action.smooth) },
+                    strokeDurationMs = action.strokeDurationMs,
+                    pauseBetweenMs = action.pauseBetweenMs,
+                    expectedGen = action.generation,
+                    onComplete = onComplete,
+                )
+            }
+
+            is GeminiLiveProtocol.ValidatedAction.DrawShape -> {
+                if (!safetyGuard.isGenerationValid(action.generation)) {
+                    return onComplete(ExecutionResult(false, "Rejected stale draw_shape"))
+                }
+                val generated = ShapeGenerator.generate(
+                    rawShape = action.shape,
+                    cx = action.cx,
+                    cy = action.cy,
+                    size = action.size,
+                    screenWidth = safetyGuard.screenWidth,
+                    screenHeight = safetyGuard.screenHeight,
+                ) ?: return onComplete(ExecutionResult(false, "Unsupported shape '${action.shape}'"))
+                executeStrokeSpecs(
+                    specs = generated.strokes,
+                    strokeDurationMs = null,
+                    pauseBetweenMs = 65L,
+                    expectedGen = action.generation,
+                    onComplete = onComplete,
+                )
+            }
+
+            is GeminiLiveProtocol.ValidatedAction.CopyVisibleDrawing,
+            is GeminiLiveProtocol.ValidatedAction.TicTacToeMove,
+            is GeminiLiveProtocol.ValidatedAction.StartTeaching,
+            is GeminiLiveProtocol.ValidatedAction.FinishTeaching,
+            is GeminiLiveProtocol.ValidatedAction.MimicTask,
+            is GeminiLiveProtocol.ValidatedAction.ExecuteAutonomousGoal -> {
+                onComplete(ExecutionResult(false, "Action must be handled by LiveSessionService"))
+            }
+
+            is GeminiLiveProtocol.ValidatedAction.BatchActions -> {
+                if (!safetyGuard.isGenerationValid(action.generation)) {
+                    return onComplete(ExecutionResult(false, "Rejected stale batch_actions"))
+                }
+                executeBatchActions(action, onComplete)
+            }
+
+            is GeminiLiveProtocol.ValidatedAction.WaitMs -> {
+                val token = executionToken
+                main.postDelayed({
+                    if (token != executionToken) {
+                        onComplete(ExecutionResult(false, "Wait cancelled by user"))
+                    } else {
+                        onComplete(ExecutionResult(true, "Waited ${action.durationMs}ms"))
+                    }
+                }, action.durationMs)
+            }
+
+            is GeminiLiveProtocol.ValidatedAction.WaitForUi -> {
+                executeWaitForUi(action, onComplete)
+            }
+
+            is GeminiLiveProtocol.ValidatedAction.ReadClipboard -> {
+                val cm = service.getSystemService(ClipboardManager::class.java)
+                val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(service)?.toString().orEmpty()
+                onComplete(
+                    ExecutionResult(
+                        success = true,
+                        message = if (clipText.isBlank()) "Clipboard is empty" else clipText.take(2000),
+                    ),
+                )
+            }
+
+            is GeminiLiveProtocol.ValidatedAction.SetClipboard -> {
+                val cm = service.getSystemService(ClipboardManager::class.java)
+                if (cm == null) {
+                    onComplete(ExecutionResult(false, "Clipboard unavailable"))
+                } else {
+                    cm.setPrimaryClip(ClipData.newPlainText("NexusNav", action.text))
+                    onComplete(ExecutionResult(true, "Copied ${action.text.length} char(s) to clipboard"))
                 }
             }
 
@@ -564,6 +796,16 @@ class GestureExecutor(
             "home" -> service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
             "recents" -> service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
             "notifications" -> service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
+            "split_screen" -> service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
+            "switch_app" -> {
+                val first = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+                if (first) {
+                    main.postDelayed({
+                        service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+                    }, 180L)
+                }
+                first
+            }
             "enter", "backspace" -> {
                 val target = tracker.currentTarget() ?: return false
                 val ime = service.inputMethod
@@ -660,10 +902,15 @@ class GestureExecutor(
                     onComplete(ExecutionResult(false, "Interrupted by user or window change"))
                 } else {
                     dispatchStroke(StrokeDescription(pathAt(pt.x, pt.y), 0L, 45L), expectedGen) { res ->
-                        onComplete(
-                            if (res.success) ExecutionResult(true, "Tapped '${match.label}' (#${match.index})")
-                            else res,
-                        )
+                        if (res.success) {
+                            onComplete(ExecutionResult(true, "Tapped '${match.label}' (#${match.index})"))
+                        } else if (!res.message.contains("Interrupted", ignoreCase = true) &&
+                            performAccessibilityClickAt(match.bounds)
+                        ) {
+                            onComplete(ExecutionResult(true, "Clicked '${match.label}' (#${match.index}) via fallback"))
+                        } else {
+                            onComplete(res)
+                        }
                     }
                 }
             }
@@ -781,6 +1028,231 @@ class GestureExecutor(
 
         scheduleStep(MAX_AUTO_SCROLL_STEPS)
         return true
+    }
+
+    private fun executeWaitForUi(
+        action: GeminiLiveProtocol.ValidatedAction.WaitForUi,
+        onComplete: (ExecutionResult) -> Unit,
+    ) {
+        val token = executionToken
+        val deadline = SystemClock.elapsedRealtime() + action.timeoutMs
+        val appearLower = action.appearText?.lowercase()
+        val disappearLower = action.disappearText?.lowercase()
+
+        fun poll() {
+            if (token != executionToken) {
+                return onComplete(ExecutionResult(false, "Wait cancelled by user"))
+            }
+            refreshTargetAndBounds()
+            val snap = uiTreeExtractor.capture(service, safetyGuard.screenWidth, safetyGuard.screenHeight)
+            val allText = (snap.elements.map { it.label } + uiTreeExtractor.extractReadableText(service))
+                .joinToString("\n")
+                .lowercase()
+
+            val appearMet = appearLower == null || allText.contains(appearLower)
+            val disappearMet = disappearLower == null || !allText.contains(disappearLower)
+            if (appearMet && disappearMet) {
+                return onComplete(ExecutionResult(true, "UI condition matched"))
+            }
+            if (SystemClock.elapsedRealtime() >= deadline) {
+                return onComplete(ExecutionResult(false, "Timed out waiting for UI condition"))
+            }
+            main.postDelayed({ poll() }, 170L)
+        }
+
+        poll()
+    }
+
+    private fun executeStrokeSpecs(
+        specs: List<ShapeGenerator.StrokeSpec>,
+        strokeDurationMs: Long?,
+        pauseBetweenMs: Long,
+        expectedGen: Long?,
+        onComplete: (ExecutionResult) -> Unit,
+    ) {
+        val w = safetyGuard.screenWidth
+        val h = safetyGuard.screenHeight
+        val mappedStrokes = specs.mapNotNull { spec ->
+            val pts = spec.points.mapNotNull { (nx, ny) -> SafetyGuard.mapNormalized(nx, ny, w, h) }
+            if (pts.size == spec.points.size && pts.isNotEmpty()) pts to spec.smooth else null
+        }
+        if (mappedStrokes.size != specs.size) {
+            return onComplete(ExecutionResult(false, "Draw stroke coordinates out of bounds"))
+        }
+
+        val diagPx = kotlin.math.hypot(w.toFloat(), h.toFloat()).coerceAtLeast(1f)
+        val dispatchedGen = safetyGuard.captureGeneration()
+        val token = executionToken
+
+        fun runStroke(index: Int) {
+            if (token != executionToken ||
+                safetyGuard.captureGeneration() != dispatchedGen ||
+                !safetyGuard.isGenerationValid(expectedGen)
+            ) {
+                return onComplete(ExecutionResult(false, "Drawing interrupted after $index stroke(s)"))
+            }
+            if (index >= mappedStrokes.size) {
+                return onComplete(ExecutionResult(true, "Drew ${mappedStrokes.size} stroke(s)"))
+            }
+
+            val (pts, smooth) = mappedStrokes[index]
+            val path = buildStrokePath(pts, smooth)
+            val strokeLen = PathMeasure(path, false).length
+            val strokeDur = strokeDurationMs ?: ((strokeLen / diagPx) * 950L).toLong().coerceIn(160L, 1200L)
+            val startPt = pts.first()
+            val travelMs = if (index == 0) 60L else 0L
+
+            overlayManager.movePointerAndArrive(startPt.x, startPt.y, pressOnArrive = false, durationMs = travelMs) {
+                if (token != executionToken || safetyGuard.captureGeneration() != dispatchedGen) {
+                    onComplete(ExecutionResult(false, "Drawing interrupted"))
+                } else {
+                    overlayManager.movePointerAlongPath(path, strokeDur)
+                    dispatchStroke(StrokeDescription(path, 0L, strokeDur), dispatchedGen) { res ->
+                        if (!res.success) {
+                            onComplete(res)
+                        } else if (index + 1 >= mappedStrokes.size) {
+                            onComplete(ExecutionResult(true, "Drew ${mappedStrokes.size} stroke(s)"))
+                        } else {
+                            main.postDelayed({ runStroke(index + 1) }, pauseBetweenMs)
+                        }
+                    }
+                }
+            }
+        }
+
+        runStroke(0)
+    }
+
+    private fun buildStrokePath(pts: List<SafetyGuard.ScreenPoint>, smooth: Boolean): Path {
+        val path = Path()
+        val first = pts.first()
+        path.moveTo(first.x, first.y)
+        when {
+            pts.size == 1 -> path.lineTo(first.x + 1f, first.y + 1f)
+            pts.size == 2 || !smooth -> {
+                for (i in 1 until pts.size) {
+                    path.lineTo(pts[i].x, pts[i].y)
+                }
+            }
+            else -> {
+                // Catmull-Rom spline passes directly through every control point without shrinking corners.
+                val subSteps = 4
+                for (i in 0 until pts.size - 1) {
+                    val p0 = pts[(i - 1).coerceAtLeast(0)]
+                    val p1 = pts[i]
+                    val p2 = pts[i + 1]
+                    val p3 = pts[(i + 2).coerceAtMost(pts.size - 1)]
+                    for (s in 1..subSteps) {
+                        val t = s.toFloat() / subSteps
+                        val t2 = t * t
+                        val t3 = t2 * t
+                        val x = 0.5f * (
+                            (2f * p1.x) +
+                                (-p0.x + p2.x) * t +
+                                (2f * p0.x - 5f * p1.x + 4f * p2.x - p3.x) * t2 +
+                                (-p0.x + 3f * p1.x - 3f * p2.x + p3.x) * t3
+                            )
+                        val y = 0.5f * (
+                            (2f * p1.y) +
+                                (-p0.y + p2.y) * t +
+                                (2f * p0.y - 5f * p1.y + 4f * p2.y - p3.y) * t2 +
+                                (-p0.y + 3f * p1.y - 3f * p2.y + p3.y) * t3
+                            )
+                        path.lineTo(x, y)
+                    }
+                }
+            }
+        }
+        return path
+    }
+
+    private fun executeBatchActions(
+        action: GeminiLiveProtocol.ValidatedAction.BatchActions,
+        onComplete: (ExecutionResult) -> Unit,
+    ) {
+        val w = safetyGuard.screenWidth
+        val h = safetyGuard.screenHeight
+        val dispatchedGen = safetyGuard.captureGeneration()
+        val token = executionToken
+
+        fun runStep(index: Int) {
+            if (token != executionToken ||
+                safetyGuard.captureGeneration() != dispatchedGen ||
+                !safetyGuard.isGenerationValid(action.generation)
+            ) {
+                return onComplete(ExecutionResult(false, "Batch interrupted at step $index"))
+            }
+            if (index >= action.steps.size) {
+                return onComplete(ExecutionResult(true, "Completed ${action.steps.size} action(s)"))
+            }
+            when (val step = action.steps[index]) {
+                is GeminiLiveProtocol.ValidatedAction.BatchStep.Wait -> {
+                    main.postDelayed({ runStep(index + 1) }, step.durationMs)
+                }
+                is GeminiLiveProtocol.ValidatedAction.BatchStep.Tap -> {
+                    val pt = SafetyGuard.mapNormalized(step.x, step.y, w, h)
+                        ?: return onComplete(ExecutionResult(false, "Batch tap #$index out of bounds"))
+                    overlayManager.movePointerAndArrive(pt.x, pt.y, pressOnArrive = true, durationMs = 0L) {
+                        dispatchStroke(StrokeDescription(pathAt(pt.x, pt.y), 0L, 30L), dispatchedGen) { res ->
+                            if (!res.success) onComplete(res) else runStep(index + 1)
+                        }
+                    }
+                }
+                is GeminiLiveProtocol.ValidatedAction.BatchStep.LongPress -> {
+                    val pt = SafetyGuard.mapNormalized(step.x, step.y, w, h)
+                        ?: return onComplete(ExecutionResult(false, "Batch long_press #$index out of bounds"))
+                    overlayManager.movePointerAndArrive(pt.x, pt.y, pressOnArrive = true, durationMs = 0L) {
+                        dispatchStroke(StrokeDescription(pathAt(pt.x, pt.y), 0L, step.durationMs), dispatchedGen) { res ->
+                            if (!res.success) onComplete(res) else runStep(index + 1)
+                        }
+                    }
+                }
+                is GeminiLiveProtocol.ValidatedAction.BatchStep.Swipe -> {
+                    val start = SafetyGuard.mapNormalized(step.fromX, step.fromY, w, h)
+                        ?: return onComplete(ExecutionResult(false, "Batch swipe #$index start out of bounds"))
+                    val end = SafetyGuard.mapNormalized(step.toX, step.toY, w, h)
+                        ?: return onComplete(ExecutionResult(false, "Batch swipe #$index end out of bounds"))
+                    val path = Path().apply {
+                        moveTo(start.x, start.y)
+                        lineTo(end.x, end.y)
+                    }
+                    overlayManager.movePointerAndArrive(start.x, start.y, pressOnArrive = false, durationMs = 0L) {
+                        overlayManager.movePointerAndPulse(end.x, end.y, press = false, durationMs = step.durationMs)
+                        dispatchStroke(StrokeDescription(path, 0L, step.durationMs), dispatchedGen) { res ->
+                            if (!res.success) onComplete(res) else runStep(index + 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        runStep(0)
+    }
+
+    private fun performAccessibilityClickAt(targetBounds: android.graphics.Rect): Boolean {
+        val root = service.windows?.firstOrNull { it.isFocused }?.root ?: service.rootInActiveWindow ?: return false
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        var bestNode: AccessibilityNodeInfo? = null
+        while (queue.isNotEmpty() && visited < 320) {
+            val node = queue.removeFirst()
+            visited++
+            if (!node.isVisibleToUser) continue
+            val r = android.graphics.Rect()
+            node.getBoundsInScreen(r)
+            if (node.isClickable && r == targetBounds) {
+                bestNode = node
+                break
+            }
+            if (node.isClickable && r.contains(targetBounds.centerX(), targetBounds.centerY())) {
+                bestNode = node
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let(queue::addLast)
+            }
+        }
+        return bestNode?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
     }
 
     private fun pathAt(x: Float, y: Float) = Path().apply { moveTo(x, y) }
